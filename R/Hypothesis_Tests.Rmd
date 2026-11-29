@@ -1,0 +1,303 @@
+---
+title: "Normal Distribution and Hypothesis Tests"
+subtitle: "Heart Disease Dataset"
+output:
+  pdf_document:
+    number_sections: true
+    toc: false
+    latex_engine: xelatex
+geometry: margin=2.3cm
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5)
+library(biotools)   # boxM()
+library(DescTools)  # HotellingsT2Test()
+library(MASS)       # boxcox()
+library(cluster)
+
+# Format p-values in the text, e.g. "< 0.001" or "= 0.012"
+fmt_p <- function(p) ifelse(p < 0.001, "< 0.001", paste("=", signif(p, 2)))
+```
+
+# Data Preparation
+
+We use the preprocessed Heart Disease dataset. As in the previous analyses, patients with missing values are removed and all outliers are retained, since they represent clinically plausible values. The aim of this section is to test whether patients with and without heart disease differ in their clinical measurements.
+
+We compare the five continuous variables (age, resting blood pressure, cholesterol, maximum heart rate and ST depression) between two groups: patients without heart disease and patients with heart disease (Levels 1–4 combined). The severity levels are combined because some of them are too small for a group comparison (Level 4 contains only 13 patients). The number of vessels is not included, as it only takes the values 0 to 3.
+
+```{r data-preparation}
+heart <- read.csv("../data/heart_disease_preprocessed.csv",
+                  na.strings = c("", "NA", "?"))
+heart$patient_id <- seq_len(nrow(heart))
+heart <- na.omit(heart)
+
+num_vars <- c("age", "rest_bp", "cholesterol", "max_hr", "st_depression")
+
+# Two groups: no heart disease vs. heart disease (Levels 1-4)
+heart$hd_group <- factor(
+  ifelse(heart$heart_disease == "None", "No disease", "Disease"),
+  levels = c("No disease", "Disease")
+)
+
+str(heart[, c(num_vars, "hd_group")])
+table(heart$hd_group)
+```
+
+All five variables are numerical and the grouping variable is a factor. The two groups contain `r sum(heart$hd_group == "No disease")` patients without and `r sum(heart$hd_group == "Disease")` patients with heart disease.
+
+
+# Checking Normality
+
+Hotelling's $T^2$ test assumes that the variables follow a multivariate normal distribution within each group. As in the lecture, we first check the normality of each variable with histograms, Q-Q plots, the Shapiro-Wilk test and the Kolmogorov-Smirnov test ($H_0$: the variable follows a normal distribution).
+
+```{r normality-plots, fig.width=12, fig.height=5.5}
+par(mfrow = c(2, 5), mar = c(4, 4, 3, 1))
+for (v in num_vars) {
+  hist(heart[[v]], main = v, xlab = "", col = "steelblue", border = "white")
+}
+for (v in num_vars) {
+  qqnorm(heart[[v]], main = v, pch = 19, cex = 0.5)
+  qqline(heart[[v]], col = "red")
+}
+par(mfrow = c(1, 1))
+```
+
+```{r normality-tests}
+norm_tests <- t(sapply(num_vars, function(v) {
+  x <- heart[[v]]
+  c(shapiro_W = unname(shapiro.test(x)$statistic),
+    shapiro_p = shapiro.test(x)$p.value,
+    ks_D      = unname(ks.test(x, "pnorm", mean(x), sd(x))$statistic),
+    ks_p      = ks.test(x, "pnorm", mean(x), sd(x))$p.value)
+}))
+signif(norm_tests, 3)
+
+# Shapiro-Wilk p-values within each group
+signif(sapply(split(heart[, num_vars], heart$hd_group),
+              function(g) sapply(g, function(x) shapiro.test(x)$p.value)), 3)
+
+# Variables approximately normal according to the KS test
+normal_vars    <- num_vars[norm_tests[, "ks_p"] > 0.05]
+nonnormal_vars <- setdiff(num_vars, normal_vars)
+normal_vars
+```
+
+The Shapiro-Wilk test rejects normality for all five variables ($p < 0.05$). With almost 300 patients, this test is very powerful and rejects even small deviations from normality. The Kolmogorov-Smirnov test is less strict and does not reject normality for `r paste(normal_vars, collapse = ", ")` ($p > 0.05$). Note that the KS test is applied with the mean and standard deviation estimated from the data and that the variables contain ties, as they are recorded as whole numbers.
+
+The plots support this classification. Age, cholesterol and maximum heart rate are roughly symmetric and close to the Q-Q line, apart from a few extreme values (cholesterol has a long right tail with a maximum of 564 mg/dl, and maximum heart rate is slightly left-skewed). Resting blood pressure is right-skewed, and its values are concentrated on round numbers (120, 130, 140 mmHg), which produces steps in the Q-Q plot. ST depression is clearly not normal: `r round(100 * mean(heart$st_depression == 0))`% of the patients have a value of exactly 0, followed by a long right tail. We therefore consider `r paste(normal_vars, collapse = ", ")` as approximately normal.
+
+
+# Box's M Test for Equality of Covariance Matrices
+
+The standard Hotelling's $T^2$ test also assumes that both groups have the same covariance matrix. Considering only the approximately normal variables, we test this with Box's M test ($H_0$: $\Sigma_{\text{No disease}} = \Sigma_{\text{Disease}}$).
+
+```{r boxm}
+boxm_normal <- boxM(heart[, normal_vars], heart$hd_group)
+boxm_normal
+
+# For comparison: all five variables
+boxM(heart[, num_vars], heart$hd_group)
+
+equal_cov <- boxm_normal$p.value > 0.05
+```
+
+```{r group-sd}
+# Standard deviation per group
+round(sapply(split(heart[, num_vars], heart$hd_group),
+             function(g) sapply(g, sd)), 2)
+```
+
+```{r boxplots, fig.width=12, fig.height=4}
+par(mfrow = c(1, 5), mar = c(3, 4, 3, 1))
+for (v in num_vars) {
+  boxplot(heart[[v]] ~ heart$hd_group, main = v, xlab = "", ylab = "",
+          col = c("steelblue", "firebrick"))
+}
+par(mfrow = c(1, 1))
+```
+
+`r if (!equal_cov) paste0("Box's M test rejects the equality of the covariance matrices ($\\chi^2 = ", round(boxm_normal$statistic, 2), "$, $p ", fmt_p(boxm_normal$p.value), "$), so the two groups do not have the same covariance structure.") else paste0("Box's M test does not reject the equality of the covariance matrices ($\\chi^2 = ", round(boxm_normal$statistic, 2), "$, $p ", fmt_p(boxm_normal$p.value), "$).")` The same holds for all five variables. The standard deviations and boxplots show that the difference comes mainly from ST depression, which varies much more in patients with heart disease, and from maximum heart rate. Since Box's M test is itself sensitive to non-normality and large samples, this result should be interpreted with some caution. `r if (!equal_cov) "Nevertheless, it indicates that we should use the version of Hotelling's test for unequal covariance matrices." else ""`
+
+
+# Hotelling's $T^2$ Test
+
+Hotelling's $T^2$ test is the multivariate extension of the two-sample t-test and tests whether the mean vectors of both groups are equal:
+
+$$H_0: \mu_{\text{No disease}} = \mu_{\text{Disease}} \quad \text{vs.} \quad H_1: \mu_{\text{No disease}} \neq \mu_{\text{Disease}}$$
+
+```{r hotelling}
+G_no <- heart[heart$hd_group == "No disease", normal_vars]
+G_hd <- heart[heart$hd_group == "Disease", normal_vars]
+
+dim(G_no)
+dim(G_hd)
+
+# Equal covariance case (F approximation)
+T2_f <- HotellingsT2Test(G_no, G_hd)
+T2_f
+
+# Unequal covariance case (chi-square approximation)
+T2_chi <- HotellingsT2Test(G_no, G_hd, test = "chi")
+T2_chi
+qchisq(0.95, length(normal_vars))
+
+# Unequal covariance case with all five variables
+T2_chi_all <- HotellingsT2Test(heart[heart$hd_group == "No disease", num_vars],
+                               heart[heart$hd_group == "Disease", num_vars],
+                               test = "chi")
+T2_chi_all
+```
+
+`r if (!equal_cov) paste0("Since Box's M test rejected the equality of the covariance matrices, we use the chi-square version of the test. The statistic $T^2 = ", round(T2_chi$statistic, 2), "$ is far above the critical value $\\chi^2_{0.95, ", length(normal_vars), "} = ", round(qchisq(0.95, length(normal_vars)), 2), "$ ($p ", fmt_p(T2_chi$p.value), "$).") else paste0("Since Box's M test did not reject the equality of the covariance matrices, we use the F version of the test ($F = ", round(T2_f$statistic, 2), "$, $p ", fmt_p(T2_f$p.value), "$).")` We therefore reject the null hypothesis: patients with and without heart disease differ in their clinical measurements. The F version and the test with all five variables ($T^2 = `r round(T2_chi_all$statistic, 2)`$, $p `r fmt_p(T2_chi_all$p.value)`$) lead to the same conclusion, so the result does not depend on the assumption about the covariance matrices.
+
+To see which variables are responsible for this difference, we compare the group means and apply univariate Welch t-tests with Bonferroni correction.
+
+```{r group-means}
+group_means <- sapply(split(heart[, num_vars], heart$hd_group), colMeans)
+group_means <- cbind(group_means,
+                     Difference = group_means[, "Disease"] - group_means[, "No disease"])
+round(group_means, 2)
+
+# Welch t-tests with Bonferroni correction
+t_p <- sapply(num_vars, function(v) t.test(heart[[v]] ~ heart$hd_group)$p.value)
+signif(p.adjust(t_p, method = "bonferroni"), 3)
+
+p_adj <- p.adjust(t_p, method = "bonferroni")
+```
+
+Compared with patients without heart disease, patients with heart disease are on average `r round(group_means["age", "Difference"], 1)` years older ($p `r fmt_p(p_adj["age"])`$), reach a `r round(-group_means["max_hr", "Difference"], 1)` bpm lower maximum heart rate ($p `r fmt_p(p_adj["max_hr"])`$) and show `r round(group_means["st_depression", "Difference"], 2)` mm more ST depression ($p `r fmt_p(p_adj["st_depression"])`$). They also have a slightly higher resting blood pressure (+`r round(group_means["rest_bp", "Difference"], 1)` mmHg, $p `r fmt_p(p_adj["rest_bp"])`$) and cholesterol (+`r round(group_means["cholesterol", "Difference"], 1)` mg/dl, $p `r fmt_p(p_adj["cholesterol"])`$), but these differences are small compared with their variability. This agrees with the PCA, where heart disease was associated with the first component, defined by age, maximum heart rate and ST depression.
+
+
+# Box-Cox Transformation
+
+Finally, we check whether the non-normal variables can be normalised with the Box-Cox transformation $y^{(\lambda)} = (y^\lambda - 1)/\lambda$, where the optimal $\lambda$ maximises the log-likelihood. Since the transformation requires positive values, we add 1 to ST depression before transforming it. Age is not transformed, as it is already approximately normal.
+
+```{r boxcox-lambda, fig.width=12, fig.height=3.5}
+bc_vars <- c("rest_bp", "cholesterol", "max_hr", "st_depression")
+
+par(mfrow = c(1, 4), mar = c(4, 4, 3, 1))
+bc <- lapply(bc_vars, function(v) {
+  y <- heart[[v]]
+  if (any(y <= 0)) y <- y + 1
+  b <- boxcox(lm(y ~ 1, y = TRUE, qr = TRUE), lambda = seq(-3, 3, 0.05))
+  title(v)
+  lambda <- b$x[which.max(b$y)]
+  list(lambda = lambda, y = (y^lambda - 1) / lambda)
+})
+names(bc) <- bc_vars
+par(mfrow = c(1, 1))
+```
+
+```{r boxcox-plots, fig.width=12, fig.height=5.5}
+par(mfrow = c(2, 4), mar = c(4, 4, 3, 1))
+for (v in bc_vars) {
+  hist(bc[[v]]$y, main = paste(v, "(Box-Cox)"), xlab = "",
+       col = "steelblue", border = "white")
+}
+for (v in bc_vars) {
+  qqnorm(bc[[v]]$y, main = paste(v, "(Box-Cox)"), pch = 19, cex = 0.5)
+  qqline(bc[[v]]$y, col = "red")
+}
+par(mfrow = c(1, 1))
+```
+
+```{r boxcox-tests}
+bc_tests <- t(sapply(bc_vars, function(v) {
+  y <- bc[[v]]$y
+  c(lambda           = bc[[v]]$lambda,
+    shapiro_p_before = norm_tests[v, "shapiro_p"],
+    shapiro_p_after  = shapiro.test(y)$p.value,
+    ks_p_before      = norm_tests[v, "ks_p"],
+    ks_p_after       = ks.test(y, "pnorm", mean(y), sd(y))$p.value)
+}))
+signif(bc_tests, 3)
+
+bc_normal <- bc_vars[bc_tests[, "shapiro_p_after"] > 0.05]
+bc_failed <- setdiff(bc_vars, bc_normal)
+```
+
+After the transformation, the Shapiro-Wilk test no longer rejects normality for `r paste(bc_normal, collapse = ", ")` ($p > 0.05$), with $\lambda$ values of `r paste(paste0(round(bc_tests[bc_normal, "lambda"], 2), " (", bc_normal, ")"), collapse = ", ")`. A $\lambda$ below 1 reduces right skewness (resting blood pressure, cholesterol), while a $\lambda$ above 1 reduces left skewness (maximum heart rate). `r if (length(bc_failed) > 0) paste0("For ", paste(bc_failed, collapse = ", "), ", the transformation does not help: the large number of zeros cannot be spread out by any power transformation, so the variable remains far from normal.") else ""`
+
+As a robustness check, we repeat Box's M test and Hotelling's $T^2$ test with age and the successfully transformed variables.
+
+```{r hotelling-boxcox}
+bc_data <- data.frame(age = heart$age,
+                      sapply(bc_normal, function(v) bc[[v]]$y))
+
+boxm_bc <- boxM(bc_data, heart$hd_group)
+boxm_bc
+
+T2_bc <- HotellingsT2Test(bc_data[heart$hd_group == "No disease", ],
+                          bc_data[heart$hd_group == "Disease", ],
+                          test = if (boxm_bc$p.value > 0.05) "f" else "chi")
+T2_bc
+```
+
+With the normalised variables, Box's M test `r if (boxm_bc$p.value > 0.05) "no longer rejects" else "still rejects"` the equality of the covariance matrices ($p `r fmt_p(boxm_bc$p.value)`$), and Hotelling's $T^2$ test again rejects the equality of the mean vectors ($T^2 = `r round(T2_bc$statistic, 2)`$, $p `r fmt_p(T2_bc$p.value)`$). The conclusion is therefore robust to the normality assumption.
+
+
+# Comparison of the K-Means Clusters
+
+Finally, we apply the same tests to the two clusters obtained with k-means in the cluster analysis. We reproduce the final clustering model with the same variables, scaling and seed.
+
+```{r kmeans}
+cluster_vars <- c("age", "rest_bp", "cholesterol",
+                  "max_hr", "st_depression", "vessels")
+heart_scaled <- scale(heart[, cluster_vars])
+
+set.seed(42)
+k2 <- kmeans(heart_scaled, centers = 2, nstart = 25)
+
+heart$cluster <- factor(k2$cluster)
+table(heart$cluster)
+```
+
+These tests have to be interpreted with care. The clusters were built from the same variables that are tested, and k-means chooses the partition that maximises the differences between the cluster means. A significant result is therefore expected and cannot be read as independent evidence that the groups exist. We report it to describe how strongly the clusters are separated and to compare them with the diagnosis groups.
+
+```{r cluster-tests}
+boxm_cl <- boxM(heart[, normal_vars], heart$cluster)
+boxm_cl
+
+test_cl <- if (boxm_cl$p.value > 0.05) "f" else "chi"
+
+T2_cl <- HotellingsT2Test(heart[heart$cluster == 1, normal_vars],
+                          heart[heart$cluster == 2, normal_vars],
+                          test = test_cl)
+T2_cl
+
+# Same version of the test for the diagnosis groups, for comparison
+T2_hd <- if (test_cl == "chi") T2_chi else T2_f
+```
+
+```{r cluster-means}
+# Mean per cluster and difference compared with the diagnosis groups
+cluster_means <- sapply(split(heart[, num_vars], heart$cluster), colMeans)
+round(cbind(cluster_means,
+            Diff_clusters  = cluster_means[, "1"] - cluster_means[, "2"],
+            Diff_diagnosis = group_means[, "Difference"]), 2)
+
+# Clusters vs. diagnosis groups
+agree_tab <- table(heart$cluster, heart$hd_group)
+agree_tab
+
+agreement <- 100 * (agree_tab["1", "Disease"] + agree_tab["2", "No disease"]) /
+  sum(agree_tab)
+round(agreement, 1)
+```
+
+`r if (test_cl == "chi") paste0("Box's M test rejects the equality of the covariance matrices of the clusters ($p ", fmt_p(boxm_cl$p.value), "$), so we use the chi-square version of Hotelling's test.") else paste0("Box's M test does not reject the equality of the covariance matrices of the clusters ($p ", fmt_p(boxm_cl$p.value), "$), so we use the F version of Hotelling's test.")` As expected, the mean vectors of the two clusters differ significantly ($T^2 = `r round(T2_cl$statistic, 2)`$, $p `r fmt_p(T2_cl$p.value)`$). The statistic is much larger than for the diagnosis groups ($T^2 = `r round(T2_hd$statistic, 2)`$ with the same variables), because k-means builds the groups to be as different as possible in these variables, while the diagnosis groups are defined independently of them.
+
+The differences between the clusters go in the same direction as those between the diagnosis groups: Cluster 1 ("high-risk profile") is older, has a lower maximum heart rate and more ST depression, which is the profile of the patients with heart disease. The differences between the clusters are larger, especially for age. This agrees with the profiling, where age, maximum heart rate, number of vessels and ST depression were the main drivers of the partition.
+
+The clusters and the diagnosis groups agree for `r round(agreement, 1)`% of the patients (Cluster 1 with heart disease or Cluster 2 without). However, `r round(100 * agree_tab["2", "Disease"] / sum(agree_tab[, "Disease"]), 1)`% of the patients with heart disease belong to the "low-risk" Cluster 2, and `r round(100 * agree_tab["1", "No disease"] / sum(agree_tab[, "No disease"]), 1)`% of the patients without heart disease belong to the "high-risk" Cluster 1. The clusters therefore capture a large part of the difference between healthy and diseased patients, but they are not a substitute for the diagnosis.
+
+
+# Summary
+
+Most continuous variables deviate from normality. According to the KS test and the plots, `r paste(normal_vars, collapse = ", ")` are approximately normal, while `r paste(nonnormal_vars, collapse = " and ")` are not. The Box-Cox transformation normalises `r paste(bc_normal, collapse = ", ")`, but not `r paste(bc_failed, collapse = ", ")`, which has too many zero values.
+
+`r if (!equal_cov) "Box's M test rejects the equality of the covariance matrices of the two diagnosis groups, so we use the unequal-covariance (chi-square) version of Hotelling's test." else "Box's M test does not reject the equality of the covariance matrices of the two diagnosis groups, so we use the standard (F) version of Hotelling's test."` Hotelling's $T^2$ test clearly rejects the equality of the mean vectors ($p `r fmt_p(T2_chi$p.value)`$): patients with heart disease are older, have a lower maximum heart rate and more ST depression, while blood pressure and cholesterol differ only slightly. The result is the same with all five variables and with the transformed variables.
+
+The two k-means clusters also differ significantly, in the same direction as the diagnosis groups. Since the clusters were built from these variables, this result is expected and mainly describes how strongly they are separated. Overall, the tests confirm the findings of the PCA, MCA, MDS and cluster analysis: the clinical measurements differ between patients with and without heart disease, mainly through age, maximum heart rate and ST depression.

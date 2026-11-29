@@ -1,0 +1,112 @@
+---
+title: "Profiling"
+subtitle: "Heart Disease Dataset"
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+    latex_engine: xelatex
+geometry: margin=2.3cm
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5)
+library(cluster)
+
+library(FactoMineR)
+library(psych)
+```
+
+```{r load-data, echo=FALSE, results='hide'}
+heart <- read.csv("../data/heart_disease_preprocessed.csv",
+                  na.strings = c("", "NA", "?"))
+heart$patient_id <- seq_len(nrow(heart))
+heart <- na.omit(heart)
+
+numeric_vars     <- c("age", "rest_bp", "cholesterol",
+                      "max_hr", "st_depression", "vessels")
+categorical_vars <- c("sex", "chest_pain", "fasting_bs", "rest_ecg",
+                      "exercise_angina", "st_slope", "thal")
+
+dim(heart)
+```
+
+```{r kmeans, echo=FALSE, results='hide'}
+heart_scaled <- scale(heart[, numeric_vars])
+
+set.seed(42)
+k2 <- kmeans(heart_scaled, centers = 2, nstart = 25)
+
+heart$cluster <- factor(k2$cluster)
+table(heart$cluster)
+```
+```{r profiling-data, echo=FALSE, results='hide'}
+heart[c(categorical_vars, "heart_disease")] <-
+  lapply(heart[c(categorical_vars, "heart_disease")], as.factor)
+
+heart$heart_disease <- factor(
+  heart$heart_disease,
+  levels = c("None", "Level 1", "Level 2", "Level 3", "Level 4")
+)
+
+prof_data <- heart[, c("cluster", numeric_vars,
+                       categorical_vars, "heart_disease")]
+str(prof_data)
+```
+
+# Profiling
+In this section we profile the clusters obtained in the previous section, where k-means on the numerical variables yielded K = 2 groups of 131 and 166 patients. The goal of profiling is to characterise each cluster, identifying which variables significantly distinguish it from the overall sample, so that every group can be interpreted and given a meaningful label in terms of heart-disease risk. For numerical variables we use ANOVA and v-tests comparing the cluster mean with the global mean. For categorical variables we use chi-square tests and v-tests on category frequencies, as implemented in `FactoMineR::catdes`. A |v-test| > 2 (p < 0.05) indicates a significant over- or under-representation.
+
+
+
+
+```{r catdes, results='hide'}
+res_prof <- catdes(prof_data, num.var = 1, proba = 0.05)
+
+```
+## Numerical variables
+
+### Overall association
+
+``` {r quanti var}
+res_prof$quanti.var
+```
+All six numerical variables differ significantly between the clusters (ANOVA, $p < 0.001$). The cluster partition explains the largest share of variance in age ($\eta^2 = 0.39$) and maximum heart rate ($\eta^2 = 0.35$), followed by the number of major vessels ($\eta^2 = 0.29$) and ST depression ($\eta^2 = 0.26$). Resting blood pressure ($\eta^2 = 0.08$) and cholesterol ($\eta^2 = 0.04$) are only weakly related to the clusters despite being statistically significant.
+
+### Cluster profiles
+
+``` {r quanti}
+res_prof$quanti
+```
+Cluster 1 (n = 131) is characterised by significantly higher age (mean 60.9 vs 54.5 years overall, $v = 10.7$), more major vessels coloured by fluoroscopy (1.24 vs 0.68, $v = 9.3$), greater ST depression (1.72 vs 1.06, $v = 8.8$), and, to a lesser extent, higher resting blood pressure (137.4 vs 131.7 mmHg, $v = 4.9$) and cholesterol (258.7 vs 247.4 mg/dl, $v = 3.4$). Its maximum heart rate is markedly lower (134.3 vs 149.6 bpm, $v = -10.2$). Cluster 2 (n = 166) shows the mirror profile: younger patients (49.5 years) with a higher maximum heart rate (161.7 bpm, $v = 10.2$) and below-average values of all other measurements. Age, maximum heart rate, number of vessels and ST depression are the strongest discriminating variables ($|v| > 8$), while cholesterol separates the clusters only weakly. Since these variables were used to build the clusters, their significance is expected; their role here is to describe the profile of each group. 
+
+## Categorical variables
+
+### Overall association
+
+``` {r chi}
+res_prof$test.chi2
+```
+
+All categorical variables except sex are significantly associated with the cluster partition ($p < 0.05$). The strongest association is with `heart_disease` ($p = 1.7 \times 10^{-17}$). ST slope, exercise-induced angina, chest pain type and thal are also highly significant ($p < 10^{-6}$), whereas rest ECG and especially fasting blood sugar ($p \approx 0.019$) show weaker associations. Sex does not differ significantly between clusters. These results indicate that, although the clusters were built only from numerical measurements, they differ markedly in heart disease prevalence, so the partition captures clinically meaningful differences between patients. In addition, ST slope, exercise-induced angina, chest pain type and thal, which are typical clinical indicators of coronary disease, are distributed differently across the clusters. The direction of these differences, i.e. which categories characterise each cluster, is examined below using the category-level v-tests.
+
+### Cluster profiles 
+
+``` {r category}
+res_prof$category
+```
+Cluster 1 is characterised by an over-representation of flat ST slope (65.6% vs 46.1% overall, $v = 6.0$), exercise-induced angina (50.4% vs 32.7%, $v = 5.8$), asymptomatic chest pain (64.1% vs 47.8%, $v = 5.0$) and reversible thal defect (52.7% vs 38.7%, $v = 4.4$), together with LV hypertrophy on the resting ECG and fasting blood sugar above 120 mg/dl. Most importantly, the severe heart disease levels are concentrated in this cluster: 80% of patients with Level 2 or Level 3 and 92% of patients with Level 4 belong to Cluster 1, whereas patients without heart disease are strongly under-represented ($v = -8.7$).
+
+Cluster 2 shows the opposite profile: absence of heart disease (75.9% vs 53.9% overall, $v = 8.7$), upsloping ST slope ($v = 6.9$), no exercise-induced angina ($v = 5.8$), normal thal ($v = 5.2$), atypical chest pain ($v = 5.1$) and a normal resting ECG ($v = 3.5$). Level 1 heart disease is not significantly associated with either cluster, which suggests that mild disease is not well distinguished by this partition.
+
+## Summary
+
+The profiling confirms that the two clusters obtained from k-means represent clinically distinct groups of patients.
+
+**Cluster 1: "high-risk profile" (n = 131).** Older patients (mean age 60.9) with a reduced maximum heart rate, more major vessels coloured by fluoroscopy, greater ST depression and slightly higher blood pressure and cholesterol. They more often present a flat ST slope, exercise-induced angina, asymptomatic chest pain and a reversible thal defect. Most patients with moderate to severe heart disease (Levels 2–4) belong to this group.
+
+**Cluster 2: "low-risk profile" (n = 166).** Younger patients (mean age 49.5) with a high maximum heart rate and below-average values of the remaining measurements. They typically show an upsloping ST slope, no exercise-induced angina, normal thal and a normal resting ECG, and most of them (75.9%) have no heart disease.
+
+Age, maximum heart rate, number of vessels and ST depression are the main drivers of the partition, while cholesterol and resting blood pressure contribute little. Although heart disease was not used to build the clusters, it is the categorical variable most strongly associated with them, which suggests that the numerical measurements alone capture much of the difference between healthy and diseased patients. However, mild disease (Level 1) is not distinguished by the partition, and the weak cluster separation (silhouette = 0.23) indicates that the two profiles overlap and should be read as tendencies rather than sharply separated groups.
+<!-- number of vessels - correct so it says more what it means - check the dataset. Maybe we should remove number of vessels from the clustering as it is diagnostic?   -->

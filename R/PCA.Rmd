@@ -27,7 +27,7 @@ library(psych)
 
 The preprocessed Heart Disease dataset is used. Six patients with missing values in the number of vessels or the thallium test were removed (2% of the sample), leaving the same 297 patients as in the MCA. Their diagnoses are mixed (four without heart disease, two with heart disease), so no bias is expected. None of the missing values concern the variables used to build the components.
 
-The five continuous variables (age, resting blood pressure, cholesterol, maximum heart rate and ST depression) are active. Categorical variables cannot be active, because their numerical codes do not represent meaningful distances, so they are projected as supplementary qualitative variables. Heart disease diagnosis is deliberately kept out of the construction of the components: the axes are built only from clinical measurements, and the diagnosis is projected afterwards to check whether it is related to them. The number of major vessels is the result of a diagnostic procedure with only four possible values and is used as a supplementary quantitative variable.
+The five continuous variables (age, resting blood pressure, cholesterol, maximum heart rate and ST depression) are active. Categorical variables are projected as supplementary qualitative variables. Heart disease diagnosis is deliberately kept out of the construction of the components: the axes are built only from clinical measurements, and the diagnosis is projected afterwards to check whether it is related to them. The number of major vessels is the result of a diagnostic procedure with only four possible values and is used as a supplementary quantitative variable.
 
 ```{r data-preparation}
 # Load data

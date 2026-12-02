@@ -1,0 +1,247 @@
+---
+title: "Multivariate Analysis of Variance (MANOVA)"
+subtitle: "Heart Disease Dataset"
+output:
+  pdf_document:
+    number_sections: true
+    toc: false
+    latex_engine: xelatex
+geometry: margin=2.3cm
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.width = 8, fig.height = 5)
+library(biotools)   # boxM()
+library(MASS)       # boxcox()
+
+# Format p-values in the text, e.g. "< 0.001" or "= 0.012"
+fmt_p <- function(p) ifelse(p < 0.001, "< 0.001", paste("=", signif(p, 2)))
+
+# Readable variable names for the text
+var_labels <- c(age = "age", rest_bp = "resting blood pressure",
+                cholesterol = "cholesterol", max_hr = "maximum heart rate",
+                st_depression = "ST depression",
+                rest_bp_bc = "resting blood pressure",
+                cholesterol_bc = "cholesterol", max_hr_bc = "maximum heart rate")
+lab <- function(v) paste(var_labels[v], collapse = ", ")
+
+# Significant pairs of a Tukey test, e.g. "Level 2-None, Level 3-None"
+sig_pairs <- function(tk) {
+  res <- tk[[1]]
+  pairs <- rownames(res)[res[, "p adj"] < 0.05]
+  if (length(pairs) == 0) "none" else paste(pairs, collapse = ", ")
+}
+```
+
+# Data Preparation
+
+In the hypothesis tests, Hotelling's $T^2$ test showed that patients with and without heart disease differ in their clinical measurements. Hotelling's test can only compare two groups, so the severity levels had to be combined. With MANOVA we can now compare all five diagnosis groups (None, Level 1 to Level 4) at once and test whether the clinical measurements also differ between the severity levels.
+
+We again use the five continuous variables (age, resting blood pressure, cholesterol, maximum heart rate and ST depression).
+
+```{r data-preparation}
+heart <- read.csv("../data/heart_disease_preprocessed.csv",
+                  na.strings = c("", "NA", "?"))
+heart$patient_id <- seq_len(nrow(heart))
+heart <- na.omit(heart)
+
+num_vars <- c("age", "rest_bp", "cholesterol", "max_hr", "st_depression")
+
+heart$heart_disease <- factor(
+  heart$heart_disease,
+  levels = c("None", "Level 1", "Level 2", "Level 3", "Level 4")
+)
+
+str(heart[, c(num_vars, "heart_disease")])
+table(heart$heart_disease)
+```
+
+The five groups have very different sizes. Level 4 is the smallest group with `r sum(heart$heart_disease == "Level 4")` patients, which is still larger than the number of variables, so we can apply MANOVA. Unequal group sizes make the test more sensitive to violations of the assumptions, which we take into account when choosing the test statistic.
+
+
+# Assumptions of MANOVA
+
+MANOVA assumes that the variables follow a multivariate normal distribution within each group and that all groups have the same covariance matrix.
+
+## Normality
+
+We already checked the normality of the five variables in the hypothesis tests. 
+
+```{r normality}
+norm_tests <- t(sapply(num_vars, function(v) {
+  x <- heart[[v]]
+  c(shapiro_p = shapiro.test(x)$p.value,
+    ks_p      = ks.test(x, "pnorm", mean(x), sd(x))$p.value)
+}))
+signif(norm_tests, 3)
+```
+
+As before, the Shapiro-Wilk test rejects normality for all variables, while the KS test does not reject it for `r lab(num_vars[norm_tests[, "ks_p"] > 0.05])`. Resting blood pressure is right-skewed and ST depression is clearly not normal, as about a third of the patients have a value of 0.
+
+## Box-Cox Transformation
+
+As in the hypothesis tests, we apply the Box-Cox transformation to resting blood pressure, cholesterol and maximum heart rate. ST depression is not transformed, since we showed that its many zero values cannot be normalised. We therefore not include in the MANOVA and analyse separately with a non-parametric test in the following.
+
+```{r boxcox}
+bc_vars <- c("rest_bp", "cholesterol", "max_hr")
+
+par(mfrow = c(1, 3))
+for (v in bc_vars) {
+  y <- heart[[v]]
+  b <- boxcox(lm(y ~ 1, y = TRUE, qr = TRUE), lambda = seq(-3, 3, 0.05))
+  title(v)
+  lambda <- b$x[which.max(b$y)]
+  heart[[paste0(v, "_bc")]] <- (y^lambda - 1) / lambda
+  cat(v, ": lambda =", lambda, "\n")
+}
+par(mfrow = c(1, 1))
+
+# Normality after the transformation
+manova_vars <- c("age", "rest_bp_bc", "cholesterol_bc", "max_hr_bc")
+
+signif(t(sapply(manova_vars, function(v) {
+  x <- heart[[v]]
+  c(shapiro_p = shapiro.test(x)$p.value,
+    ks_p      = ks.test(x, "pnorm", mean(x), sd(x))$p.value)
+})), 3)
+```
+
+After the transformation, the three variables are approximately normal. The Box-Cox transformation is increasing for any $\lambda$, so higher transformed values still correspond to higher original values, and the direction of the group differences is preserved. The MANOVA is therefore applied to age and the three transformed variables.
+
+## Equality of Covariance Matrices
+
+```{r boxm}
+boxm <- boxM(heart[, manova_vars], heart$heart_disease)
+boxm
+```
+
+```{r boxplots, fig.width=12, fig.height=4}
+par(mfrow = c(1, 4), mar = c(6, 4, 3, 1))
+for (v in manova_vars) {
+  boxplot(heart[[v]] ~ heart$heart_disease, main = v, xlab = "", ylab = "",
+          las = 2, col = c("steelblue", "gold", "orange", "red", "darkred"))
+}
+par(mfrow = c(1, 1))
+```
+
+`r if (boxm$p.value < 0.05) paste0("Box's M test rejects the equality of the covariance matrices ($\\chi^2 = ", round(boxm$statistic, 2), "$, $p ", fmt_p(boxm$p.value), "$).") else paste0("Box's M test does not reject the equality of the covariance matrices ($\\chi^2 = ", round(boxm$statistic, 2), "$, $p ", fmt_p(boxm$p.value), "$).")` Box's M test is very sensitive to deviations from normality and to large samples, and the small Level 4 group makes its covariance matrix difficult to estimate. We therefore use Pillai's trace as the main test statistic, as it is the most robust of the MANOVA statistics when the group sizes are unequal and the covariance matrices are not equal. We report Wilks' lambda for comparison.
+
+
+# MANOVA
+
+We test whether the mean vectors of the four variables are equal in all five diagnosis groups:
+
+$$H_0: \mu_{\text{None}} = \mu_{\text{Level 1}} = \mu_{\text{Level 2}} = \mu_{\text{Level 3}} = \mu_{\text{Level 4}}$$
+
+```{r manova}
+heart_man <- manova(cbind(age, rest_bp_bc, cholesterol_bc, max_hr_bc) ~ heart_disease,
+                    data = heart)
+
+# Pillai's trace (default)
+summary(heart_man)
+
+# Wilks' lambda
+summary(heart_man, test = "Wilks")
+
+pillai <- summary(heart_man)$stats
+wilks  <- summary(heart_man, test = "Wilks")$stats
+```
+
+Pillai's trace is `r round(pillai[1, "Pillai"], 3)` ($F = `r round(pillai[1, "approx F"], 2)`$, $p `r fmt_p(pillai[1, "Pr(>F)"])`$), and Wilks' lambda gives `r if ((pillai[1, "Pr(>F)"] < 0.05) == (wilks[1, "Pr(>F)"] < 0.05)) "the same result" else "a different result"` ($\Lambda = `r round(wilks[1, "Wilks"], 3)`$, $p `r fmt_p(wilks[1, "Pr(>F)"])`$). `r if (pillai[1, "Pr(>F)"] < 0.05) "We therefore reject the null hypothesis: the mean vectors are not equal in all diagnosis groups, so at least one group differs in its clinical measurements." else "We therefore cannot reject the null hypothesis: there is no evidence that the mean vectors differ between the diagnosis groups."`
+
+To see which variables are responsible for this difference, we look at the univariate ANOVAs.
+
+```{r anova}
+summary.aov(heart_man)
+
+aov_p <- sapply(summary.aov(heart_man), function(x) x[1, "Pr(>F)"])
+names(aov_p) <- manova_vars
+aov_sig <- manova_vars[aov_p < 0.05]
+```
+
+The univariate ANOVAs show significant differences between the diagnosis groups for `r if (length(aov_sig) > 0) lab(aov_sig) else "none of the variables"` ($p < 0.05$)`r if (length(setdiff(manova_vars, aov_sig)) > 0) paste0(", but not for ", lab(setdiff(manova_vars, aov_sig))) else ""`.
+
+
+# Post Hoc Tests
+
+The MANOVA and the ANOVAs only show that at least one group differs. To find out which groups differ from each other, we apply Tukey's HSD test to each variable, which corrects for multiple comparisons.
+
+```{r tukey}
+tk <- lapply(manova_vars, function(v)
+  TukeyHSD(aov(heart[[v]] ~ heart$heart_disease)))
+names(tk) <- manova_vars
+
+for (v in manova_vars) {
+  cat("\n", v, "\n")
+  print(round(tk[[v]][[1]], 3))
+}
+```
+
+```{r tukey-count}
+# Count significant pairs: disease level vs. None, and between disease levels
+all_sig <- unlist(lapply(tk, function(x) rownames(x[[1]])[x[[1]][, "p adj"] < 0.05]))
+n_vs_none   <- sum(grepl("None", all_sig))
+n_vs_levels <- sum(!grepl("None", all_sig))
+c(vs_none = n_vs_none, between_levels = n_vs_levels)
+```
+
+```{r group-means}
+# Group means of the original variables
+round(sapply(split(heart[, c("age", bc_vars)], heart$heart_disease), colMeans), 2)
+```
+
+The significant pairwise differences ($p_{adj} < 0.05$) are:
+
+- **Age:** `r sig_pairs(tk$age)`
+- **Resting blood pressure:** `r sig_pairs(tk$rest_bp_bc)`
+- **Cholesterol:** `r sig_pairs(tk$cholesterol_bc)`
+- **Maximum heart rate:** `r sig_pairs(tk$max_hr_bc)`
+
+Of these `r length(all_sig)` significant differences, `r n_vs_none` compare a disease level with patients without heart disease, and `r n_vs_levels` compare two disease levels with each other. `r if (n_vs_levels <= n_vs_none / 2) "The clinical measurements therefore mainly distinguish patients with heart disease from patients without it, while the severity levels differ only little from each other. This agrees with the PCA and MDS, where the severity levels overlapped strongly on the first dimension." else "The clinical measurements therefore distinguish not only patients with and without heart disease, but also some of the severity levels."` The group means show the direction of the differences: patients with heart disease are older and have a lower maximum heart rate, as already found with Hotelling's $T^2$ test.
+
+
+# ST Depression
+
+ST depression could not be normalised and is therefore analysed with the Kruskal-Wallis test, the non-parametric alternative to the one-way ANOVA. It compares the ranks of the values and does not assume a normal distribution. As post hoc test, we use pairwise Wilcoxon rank-sum tests with Bonferroni correction.
+
+```{r st-depression}
+kruskal.test(st_depression ~ heart_disease, data = heart)
+
+kw <- kruskal.test(st_depression ~ heart_disease, data = heart)
+
+# Median and proportion of zero values per group
+round(cbind(
+  median = tapply(heart$st_depression, heart$heart_disease, median),
+  zero_pct = 100 * tapply(heart$st_depression == 0, heart$heart_disease, mean)
+), 2)
+
+# Pairwise comparisons
+pw <- pairwise.wilcox.test(heart$st_depression, heart$heart_disease,
+                           p.adjust.method = "bonferroni", exact = FALSE)
+pw
+
+# Significant pairs
+pw_p <- pw$p.value
+pw_sig <- which(pw_p < 0.05, arr.ind = TRUE)
+pw_pairs <- if (nrow(pw_sig) == 0) "none" else
+  paste(paste0(rownames(pw_p)[pw_sig[, 1]], "-", colnames(pw_p)[pw_sig[, 2]]),
+        collapse = ", ")
+```
+
+```{r st-boxplot, fig.width=7, fig.height=4.5}
+boxplot(st_depression ~ heart_disease, data = heart, main = "ST depression",
+        xlab = "", ylab = "ST depression (mm)",
+        col = c("steelblue", "gold", "orange", "red", "darkred"))
+```
+
+The Kruskal-Wallis test `r if (kw$p.value < 0.05) "shows" else "does not show"` a significant difference in ST depression between the diagnosis groups ($\chi^2 = `r round(kw$statistic, 2)`$, $p `r fmt_p(kw$p.value)`$). The median ST depression increases from `r median(heart$st_depression[heart$heart_disease == "None"])` mm in patients without heart disease to `r median(heart$st_depression[heart$heart_disease == "Level 4"])` mm in Level 4. The pairwise Wilcoxon tests show significant differences for: `r pw_pairs`. Since this test does not assume normality, the non-normal distribution of ST depression does not affect this result.
+
+
+# Summary
+
+We applied MANOVA to compare the five diagnosis groups. Since ST depression could not be normalised, the MANOVA was applied to age and the Box-Cox transformed resting blood pressure, cholesterol and maximum heart rate. `r if (boxm$p.value < 0.05) "Box's M test rejected the equality of the covariance matrices, so we used Pillai's trace, which is robust to this violation and to unequal group sizes." else "Box's M test did not reject the equality of the covariance matrices."`
+
+`r if (pillai[1, "Pr(>F)"] < 0.05) paste0("The MANOVA shows that the mean vectors differ between the diagnosis groups (Pillai's trace, $p ", fmt_p(pillai[1, "Pr(>F)"]), "$). The univariate ANOVAs show that this difference comes from ", lab(aov_sig), ".") else paste0("The MANOVA does not show a difference between the diagnosis groups (Pillai's trace, $p ", fmt_p(pillai[1, "Pr(>F)"]), "$).")` The post hoc tests show that `r if (n_vs_levels <= n_vs_none / 2) "most differences are between patients without heart disease and the disease levels, while the severity levels are hardly distinguished from each other" else "both healthy and diseased patients and some of the severity levels differ from each other"`. ST depression, analysed with the non-parametric Kruskal-Wallis test, `r if (kw$p.value < 0.05) paste0("also differs between the groups ($p ", fmt_p(kw$p.value), "$), with higher values in the disease levels") else "does not differ significantly between the groups"`.
+
+These results extend the Hotelling's $T^2$ test from two to five groups and agree with the PCA, MCA, MDS and cluster analysis: the clinical measurements separate patients with and without heart disease well, but they carry less information about the severity of the disease.

@@ -1,0 +1,350 @@
+---
+title: "Discriminant Analysis"
+subtitle: "Heart Disease Dataset"
+output:
+  pdf_document:
+    keep_tex: false
+    latex_engine: pdflatex
+geometry: margin=2.5cm
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE,
+                      fig.width = 7, fig.height = 4.5,
+                      fig.align = "center")
+library(MASS)
+library(biotools)
+library(klaR)
+library(e1071)
+```
+
+# 1. Data Preparation
+
+The aim is to distinguish patients with and without heart disease. As in the previous hypothesis testing analysis, incomplete observations are removed and disease severity levels 1--4 are combined into one group. All clinically plausible observations are retained.
+
+```{r data-preparation}
+heart <- read.csv("../data/heart_disease_preprocessed.csv",
+                  na.strings = c("", "NA", "?"))
+heart <- na.omit(heart)
+
+status <- trimws(as.character(heart$heart_disease))
+stopifnot(all(status %in% c("None", "Level 1", "Level 2",
+                           "Level 3", "Level 4")))
+heart$group <- factor(ifelse(status == "None", "No disease", "Disease"),
+                      levels = c("No disease", "Disease"))
+
+vars <- c("age", "rest_bp", "cholesterol", "max_hr")
+heart_da <- heart[, c("group", vars)]
+table(heart_da$group)
+```
+
+The dataset contains 297 complete observations: 160 patients without heart disease and 137 with heart disease. Age, resting blood pressure, cholesterol and maximum heart rate are considered based on the previous normality analysis. ST depression is excluded because of its persistent skewness and many zero values, while vessels is excluded because it is discrete.
+
+# 2. Assumption Checking
+
+## 2.1 Box-Cox Transformation
+
+The transformation parameters are taken from the previous hypothesis testing analysis. The same transformation is applied to both groups for each variable.
+
+```{r box-cox}
+box_cox <- function(x, lambda) {
+  stopifnot(all(x > 0))
+  if (abs(lambda) < 1e-8) log(x) else (x^lambda - 1) / lambda
+}
+
+heart_da_bc <- heart_da
+lambdas <- c(rest_bp = -0.70, cholesterol = -0.05, max_hr = 2.25)
+for (v in names(lambdas)) {
+  heart_da_bc[[v]] <- box_cox(heart_da[[v]], lambdas[v])
+}
+```
+
+## 2.2 Univariate Normality
+
+Shapiro-Wilk tests are applied separately within each diagnosis group before and after transformation.
+
+```{r normality-tests}
+normality <- function(data, variables) {
+  sapply(variables, function(v) {
+    sapply(levels(data$group), function(g) {
+      shapiro.test(data[data$group == g, v])$p.value
+    })
+  })
+}
+
+p_before <- normality(heart_da, vars)
+p_after <- normality(heart_da_bc, vars)
+knitr::kable(signif(p_before, 4), caption = "Shapiro-Wilk p-values before transformation")
+knitr::kable(signif(p_after, 4), caption = "Shapiro-Wilk p-values after transformation")
+
+vars_final <- colnames(p_after)[apply(p_after > 0.05, 2, all)]
+vars_final
+heart_da_final <- heart_da_bc[, c("group", vars_final)]
+```
+
+After transformation, normality is not rejected for resting blood pressure or maximum heart rate in either group. Age and cholesterol still show significant deviations in one group and are excluded under the chosen screening criterion.
+
+```{r normality-plots, fig.height=5.5}
+par(mfrow = c(2, 4), mar = c(3, 3, 3, 1))
+for (g in levels(heart_da_final$group)) {
+  for (v in vars_final) {
+    x <- heart_da_final[heart_da_final$group == g, v]
+    hist(x, main = paste(g, v), xlab = "", col = "steelblue",
+         border = "white", cex.main = 0.8)
+    qqnorm(x, main = paste(g, v), pch = 19, cex = 0.5,
+           cex.main = 0.8)
+    qqline(x, col = "red")
+  }
+}
+par(mfrow = c(1, 1))
+```
+
+## 2.3 Multivariate Normality
+
+Mardia's skewness and kurtosis tests assess the joint distribution of the selected predictors within each group. The asymptotic test statistics are calculated directly in R.
+
+```{r mardia-test}
+mardia_test <- function(x) {
+  x <- as.matrix(x)
+  n <- nrow(x)
+  p <- ncol(x)
+  xc <- scale(x, center = TRUE, scale = FALSE)
+  S <- crossprod(xc) / n
+  D <- xc %*% solve(S) %*% t(xc)
+
+  b1p <- sum(D^3) / n^2
+  skew_stat <- n * b1p / 6
+  skew_df <- p * (p + 1) * (p + 2) / 6
+
+  b2p <- mean(diag(D)^2)
+  kurt_stat <- (b2p - p * (p + 2)) / sqrt(8 * p * (p + 2) / n)
+
+  data.frame(Test = c("Skewness", "Kurtosis"),
+             Statistic = c(skew_stat, kurt_stat),
+             p_value = c(pchisq(skew_stat, skew_df, lower.tail = FALSE),
+                         2 * pnorm(-abs(kurt_stat))))
+}
+
+mardia_results <- do.call(rbind, lapply(levels(heart_da_final$group), function(g) {
+  data.frame(Group = g, mardia_test(
+    heart_da_final[heart_da_final$group == g, vars_final, drop = FALSE]))
+}))
+knitr::kable(mardia_results, digits = 4)
+```
+
+Neither Mardia test rejects multivariate normality in either group. Together with the Shapiro-Wilk results, this supports the use of the two transformed predictors, although normality is not established by non-significant tests.
+
+## 2.4 Homogeneity of Covariance Matrices
+
+Box's M test assesses whether the covariance matrices are equal across the two diagnosis groups.
+
+```{r box-m-test}
+boxm_result <- boxM(heart_da_final[, vars_final], heart_da_final$group)
+boxm_result
+```
+
+Box's M test does not reject equality of covariance matrices (chi-square = 0.439, df = 3, p = 0.9321). With independence of patient observations assumed, the tested distributional assumptions support the application of LDA.
+
+# 3. Linear Discriminant Analysis
+
+```{r lda-model}
+heart_lda <- lda(group ~ ., data = heart_da_final)
+heart_lda
+```
+
+The model produces one linear discriminant. Patients with heart disease have higher transformed resting blood pressure and lower transformed maximum heart rate on average. The coefficient magnitudes cannot be compared directly because the predictors have different scales.
+
+## 3.1 Classification Performance
+
+```{r lda-predictions}
+heart_pred <- predict(heart_lda)
+head(heart_pred$posterior, 5)
+
+# Observed groups in rows, predicted groups in columns
+confusion <- function(pred) {
+  table(Observed = heart_da_final$group,
+        Predicted = factor(pred, levels = levels(heart_da_final$group)))
+}
+ccr <- function(tab) sum(diag(tab)) / sum(tab)
+
+tab <- confusion(heart_pred$class)
+tab
+ccr(tab)
+diag(prop.table(tab, 1))
+
+# Chance and majority class baselines
+sum(heart_lda$prior^2)
+max(heart_lda$prior)
+```
+
+LDA correctly classifies 211 of 297 patients (71.04%), exceeding the proportional chance criterion (50.30%) and the majority class baseline (53.87%). Specificity is higher than sensitivity (76.25% versus 64.96%).
+
+## 3.2 Discriminant Scores
+
+```{r lda-plot, fig.height=4}
+plot(heart_lda)
+```
+
+```{r lda-boxplot, fig.height=3.5}
+boxplot(heart_pred$x[, 1] ~ heart_da_final$group,
+        main = "Discriminant scores by diagnosis group",
+        xlab = "Diagnosis group", ylab = "LD1",
+        col = c("steelblue", "firebrick"))
+```
+
+Patients with heart disease generally have higher LD1 scores. The distributions overlap considerably, indicating incomplete separation between the groups.
+
+## 3.3 Cross-Validation
+
+Leave-one-out cross-validation (LOOCV) is used to assess classification performance with the selected predictors and transformations held fixed.
+
+```{r lda-cross-validation}
+heart_lda_cv <- lda(group ~ ., data = heart_da_final, CV = TRUE)
+tab_cv <- confusion(heart_lda_cv$class)
+tab_cv
+ccr_cv <- ccr(tab_cv)
+ccr_cv
+```
+
+The CCR decreases only slightly from 71.04% to 70.71% under LOOCV.
+
+# 4. Quadratic Discriminant Analysis
+
+QDA is fitted for comparison, allowing separate covariance matrices for the two groups.
+
+```{r qda-model}
+heart_qda <- qda(group ~ ., data = heart_da_final)
+tab_qda <- confusion(predict(heart_qda)$class)
+tab_qda
+ccr(tab_qda)
+
+heart_qda_cv <- qda(group ~ ., data = heart_da_final, CV = TRUE)
+tab_qda_cv <- confusion(heart_qda_cv$class)
+tab_qda_cv
+ccr_qda_cv <- ccr(tab_qda_cv)
+ccr_qda_cv
+```
+
+QDA achieves a training CCR of 70.71% and a LOOCV CCR of 70.37%. The additional flexibility does not improve classification. Given the similar performance and the Box's M result, LDA is preferred over QDA.
+
+# 5. Stepwise Classification
+
+Backward selection is performed using the classification rate as the criterion, following the lab exercise.
+
+```{r stepwise-classification}
+set.seed(42)
+heart_step <- stepclass(heart_da_final[, vars_final],
+                        heart_da_final$group,
+                        method = "lda", direction = "backward",
+                        criterion = "CR")
+heart_step
+heart_step$process
+```
+
+Backward selection removes resting blood pressure, increasing the estimated correctness rate from 70.08% to 71.08%. This suggests limited additional discriminatory information from resting blood pressure under the selection procedure.
+
+## 5.1 Reduced LDA Model
+
+```{r reduced-lda}
+heart_lda_reduced <- lda(group ~ max_hr, data = heart_da_final)
+heart_lda_reduced
+heart_reduced_cv <- lda(group ~ max_hr, data = heart_da_final, CV = TRUE)
+tab_reduced_cv <- confusion(heart_reduced_cv$class)
+tab_reduced_cv
+ccr_reduced_cv <- ccr(tab_reduced_cv)
+ccr_reduced_cv
+```
+
+The reduced model achieves a LOOCV CCR of 71.38%, slightly higher than the full LDA model. Specificity increases to 77.50%, while sensitivity remains at 64.23%.
+
+# 6. Naive Bayes
+
+## 6.1 Correlation Analysis
+
+Gaussian Naive Bayes assumes conditional independence of the predictors given the diagnosis group.
+
+```{r correlation, fig.height=4}
+cor(heart_da_final[, vars_final])
+sapply(levels(heart_da_final$group), function(g) {
+  x <- heart_da_final[heart_da_final$group == g, vars_final]
+  cor(x)[1, 2]
+})
+
+plot(heart_da_final$rest_bp, heart_da_final$max_hr,
+     xlab = "rest_bp (Box-Cox)", ylab = "max_hr (Box-Cox)",
+     col = c("steelblue", "firebrick")[heart_da_final$group],
+     pch = 19, cex = 0.7)
+legend("topright", legend = levels(heart_da_final$group),
+       col = c("steelblue", "firebrick"), pch = 19, bty = "n")
+```
+
+The within-group correlations are close to zero (0.035 and 0.007). Together with the normality assessment, this supports approximate conditional independence, but does not prove it. Both predictors are retained for comparison with LDA and QDA.
+
+## 6.2 Classification and Cross-Validation
+
+```{r naive-bayes}
+heart_nb <- naiveBayes(group ~ rest_bp + max_hr, data = heart_da_final)
+heart_nb
+nb_class <- predict(heart_nb, heart_da_final)
+tab_nb <- confusion(nb_class)
+tab_nb
+ccr(tab_nb)
+
+n <- nrow(heart_da_final)
+nb_cv_class <- character(n)
+for (i in seq_len(n)) {
+  fit <- naiveBayes(group ~ rest_bp + max_hr, data = heart_da_final[-i, ])
+  nb_cv_class[i] <- as.character(predict(fit, heart_da_final[i, ]))
+}
+tab_nb_cv <- confusion(nb_cv_class)
+tab_nb_cv
+ccr_nb_cv <- ccr(tab_nb_cv)
+ccr_nb_cv
+```
+
+Gaussian Naive Bayes achieves a training CCR of 70.37% and a LOOCV CCR of 69.70%. It does not improve classification compared with LDA or QDA.
+
+# 7. Partitioning Plots
+
+The partitioning plots illustrate the decision boundaries in the transformed predictor space. The reported apparent error rates are training errors.
+
+```{r partition-lda, fig.cap="LDA decision boundary.", fig.height=4}
+partimat(group ~ rest_bp + max_hr, data = heart_da_final, method = "lda")
+```
+
+```{r partition-qda, fig.cap="QDA decision boundary.", fig.height=4}
+partimat(group ~ rest_bp + max_hr, data = heart_da_final, method = "qda")
+```
+
+```{r partition-nb, fig.cap="Naive Bayes decision boundary.", fig.height=4}
+partimat(group ~ rest_bp + max_hr, data = heart_da_final, method = "naiveBayes")
+```
+
+The three decision boundaries are similar. The additional curvature of QDA and Naive Bayes does not improve the classification rate. Separation is mainly along the maximum heart rate axis, with considerable overlap between the diagnosis groups.
+
+# 8. Model Comparison
+
+```{r model-comparison}
+tabs <- list(tab_cv, tab_qda_cv, tab_reduced_cv, tab_nb_cv)
+model_comparison <- data.frame(
+  Model = c("LDA", "QDA", "Reduced LDA", "Naive Bayes"),
+  Predictors = c(2, 2, 1, 2),
+  CCR = sapply(tabs, ccr),
+  Sensitivity = sapply(tabs, function(x) prop.table(x, 1)[2, 2]),
+  Specificity = sapply(tabs, function(x) prop.table(x, 1)[1, 1])
+)
+model_comparison[, 3:5] <- round(model_comparison[, 3:5] * 100, 2)
+knitr::kable(model_comparison, digits = 2,
+             caption = "Model comparison based on LOOCV (%)")
+```
+
+
+All models achieve similar classification rates, ranging from 69.70% to 71.38%. The reduced LDA model has the highest observed CCR and specificity. All models classify patients without heart disease more accurately than patients with heart disease.
+
+# 9. Conclusion
+
+After Box-Cox transformation, resting blood pressure and maximum heart rate were retained because the univariate and multivariate normality tests did not reject normality in either group. Box's M test also supported the equal covariance assumption.
+
+Among the evaluated models, the reduced LDA model is preferred for its simplicity and comparable performance (LOOCV CCR of 71.38%). This is consistent with the previous hypothesis testing analysis, in which maximum heart rate differed substantially between the diagnosis groups. However, the sensitivity of 64.23% and the overlap between groups limit its usefulness for diagnosis.
+
+Transformations and variable selection were determined before cross-validation. Consequently, the LOOCV results evaluate the classifiers with fixed preprocessing and may be optimistic; an independent test set or nested validation would be needed to assess the entire procedure. The small performance differences do not establish statistically significant superiority of any model.

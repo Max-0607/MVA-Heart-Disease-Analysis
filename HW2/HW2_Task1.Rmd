@@ -1,0 +1,297 @@
+---
+title: "Homework 2 - Multivariate Analysis"
+author: "Öykü Süoglu, Marcin Olszyna and Maximilian Knell"
+output:
+  pdf_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 9,
+  fig.height = 5,
+  out.width = "90%",
+  fig.align = "center"
+)
+library(FactoMineR)
+library(factoextra)
+library(cluster)
+set.seed(42)
+```
+
+# Data Preparation
+
+We use the same data preparation as in HW1. Player names are assigned as row labels, minutes are converted to numeric values, and only players with at least five minutes and five games are retained.
+
+```{r data-preparation}
+# Import dataset
+data <- read.csv2("euroleague_25_26.csv")
+data$No <- NULL
+
+# Convert minutes
+aux <- strsplit(data$Min, ":")
+data$`Min 2` <- as.numeric(sapply(aux, `[`, 1))
+
+# Assign player names as row labels
+rownames(data) <- make.unique(as.character(data$PLAYER))
+data$PLAYER <- NULL
+data$Min <- NULL
+
+# Filter players
+data <- data[data$`Min 2` >= 5 & data$GP >= 5, ]
+
+# Assign variable types
+data$TEAM <- as.factor(data$TEAM)
+data$POSITION <- as.factor(data$POSITION)
+
+str(data)
+```
+
+# 1. Hierarchical Clustering based on PCA and MCA
+
+## 1a. PCA-based Clustering
+
+We reproduce the PCA from HW1 using standardised numerical variables. TEAM and POSITION are supplementary qualitative variables, while PIR is a supplementary quantitative variable. We retain the first three principal components as decided in HW1. HCPC applies hierarchical clustering using the component scores without additional standardisation.
+
+```{r pca}
+quali_vars <- which(names(data) %in% c("TEAM", "POSITION"))
+quanti_vars <- which(names(data) == "PIR")
+pca <- PCA(data, scale.unit = TRUE, ncp = 3,
+           quali.sup = quali_vars, quanti.sup = quanti_vars,
+           graph = FALSE)
+round(pca$eig[1:3, ], 2)
+```
+
+```{r pca-hcpc}
+# Hierarchical clustering on principal components
+res.hcpc.pca <- HCPC(pca, nb.clust = -1,
+                    consol = FALSE, graph = FALSE)
+
+# Dendrogram
+fviz_dend(res.hcpc.pca, rect = TRUE,
+          rect_fill = TRUE, show_labels = FALSE,
+          main = "PCA - Dendrogram")
+
+# Cluster sizes
+table(res.hcpc.pca$data.clust$clust)
+```
+
+```{r pca-cluster-selection}
+# Calculate distances between PCA scores
+pca_tree <- res.hcpc.pca$call$t$tree
+pca_dist <- dist(pca$ind$coord[pca_tree$labels, ])
+
+# Compare cluster numbers using silhouette index
+k_values <- 2:10
+
+pca_sil <- sapply(k_values, function(k) {
+  groups <- cutree(pca_tree, k = k)
+  mean(silhouette(groups, pca_dist)[, "sil_width"])
+})
+
+data.frame(
+  Clusters = k_values,
+  Silhouette = round(pca_sil, 3)
+)
+```
+
+The dendrogram suggests two or three clusters based on the largest jumps in merging height. However, the average silhouette width reaches its maximum for four clusters (0.354). We therefore retain four clusters, although the relatively low silhouette value indicates some overlap between player profiles.
+
+
+```{r pca-map}
+res.hcpc.pca <- HCPC(pca, nb.clust = 4,
+                    consol = FALSE, graph = FALSE)
+
+fviz_dend(res.hcpc.pca, rect = TRUE,
+          rect_fill = TRUE, show_labels = FALSE,
+          main = "PCA - Dendrogram")
+
+pca_groups <- res.hcpc.pca$data.clust$clust
+names(pca_groups) <- rownames(res.hcpc.pca$data.clust)
+k_pca <- 4
+
+table(pca_groups)
+```
+```{r inspect-players}
+# Inspect players in the smallest cluster
+data[names(pca_groups)[pca_groups == 4], ]
+```
+
+The dendrogram suggests two or three clusters, while the silhouette index reaches its maximum for four clusters (0.354). Although the fourth cluster contains only two players, Nikola Milutinov and Walter Tavares, both are centers with similar statistical profiles and high offensive rebounding averages. We therefore retain four clusters. However, the relatively low silhouette value indicates limited separation between clusters.
+
+## 1b. PCA Cluster Profiling
+
+We describe the clusters using their original numerical statistics, position and team composition, and the players closest to each cluster centre. Supplementary variables help interpretation without influencing the PCA-based partition.
+
+```{r pca-cluster-means}
+# Align cluster assignments with original data
+pca_group <- pca_groups[rownames(data)]
+
+# Select numerical variables
+num_vars <- sapply(data, is.numeric)
+
+# Calculate cluster means
+pca_means <- aggregate(data[, num_vars],
+                       by = list(Cluster = pca_group),
+                       FUN = mean)
+
+rownames(pca_means) <- paste("Cluster", pca_means$Cluster)
+round(t(pca_means[, -1]), 2)
+```
+
+```{r pca-cluster-description}
+res.hcpc.pca$desc.var$quanti
+res.hcpc.pca$desc.var$category
+```
+
+```{r pca-cluster-composition}
+# Position composition (%)
+round(100 * prop.table(table(pca_group, data$POSITION), 1), 1)
+
+# Team composition (%)
+round(100 * prop.table(table(pca_group, data$TEAM), 1), 1)
+```
+
+```{r pca-representative-players}
+res.hcpc.pca$desc.ind$para
+```
+
+**Cluster 1 – Players with limited court time (n = 21):** These players have considerably below-average playing time (10.86 minutes), points (3.86), and PIR (3.28). The cluster mainly consists of guards (66.7%). Representative players are Armando Bacot Jr. and David Kramer.
+
+**Cluster 2 – Rebound-oriented role players (n = 18):** This cluster is characterized by above-average two-point shooting (61.05%) and rebounds (3.42), but below-average assists (0.94). It mainly consists of forwards (50.0%) and centers (44.4%). Representative players are Gabriel Deck and Mikael Jantunen.
+
+**Cluster 3 – Scoring and playmaking players (n = 19):** These players have the highest average points (11.43), assists (2.91), and playing time (21.79 minutes). The cluster consists exclusively of guards and forwards. Representative players are Devon Hall and Brancou Badio.
+
+**Cluster 4 – Dominant centers (n = 2):** Nikola Milutinov and Walter Tavares form a distinct cluster characterized by high rebounds (6.90), blocks (1.20), and PIR (17.45), with a three-point shooting percentage of zero. Although small, this cluster represents a distinctive playing profile and should be interpreted with caution.
+
+Overall, the clusters differ primarily in statistical involvement and playing style. Players from different teams are distributed across the clusters, suggesting that playing characteristics are more relevant to the partition than team membership. The profiling results are interpreted descriptively, as the clusters were constructed from the same performance data.
+
+
+## 1c. MCA-based Clustering
+
+We reproduce the MCA from HW1 by converting all numerical variables into above- and below-average categories. TEAM and POSITION remain active categorical variables. We retain the five dimensions stored in the original MCA from HW1.
+
+```{r mca}
+# Convert numerical variables into binary categories
+mca_data <- data
+
+mca_data[num_vars] <- lapply(mca_data[num_vars], function(x) {
+  factor(ifelse(x > mean(x),
+                "Over average", "Below average"))
+})
+
+# Apply MCA
+mca <- MCA(mca_data, ncp = 5, graph = FALSE)
+
+round(mca$eig[1:5, ], 2)
+```
+
+```{r mca-hcpc}
+# Hierarchical clustering on MCA coordinates
+res.hcpc.mca <- HCPC(mca, nb.clust = -1,
+                    consol = FALSE, graph = FALSE)
+
+# Dendrogram
+fviz_dend(res.hcpc.mca, rect = TRUE,
+          rect_fill = TRUE, show_labels = FALSE,
+          main = "MCA - Dendrogram")
+
+# Cluster sizes
+table(res.hcpc.mca$data.clust$clust)
+```
+
+```{r mca-cluster-selection}
+# Calculate distances between MCA coordinates
+mca_tree <- res.hcpc.mca$call$t$tree
+mca_dist <- dist(mca$ind$coord[mca_tree$labels, ])
+
+# Compare cluster numbers using silhouette index
+k_values <- 2:10
+
+mca_sil <- sapply(k_values, function(k) {
+  groups <- cutree(mca_tree, k = k)
+  mean(silhouette(groups, mca_dist)[, "sil_width"])
+})
+
+data.frame(
+  Clusters = k_values,
+  Silhouette = round(mca_sil, 3)
+)
+```
+
+
+```{r mca-final-clusters}
+# Final hierarchical clustering
+res.hcpc.mca <- HCPC(mca, nb.clust = 3,
+                    consol = FALSE, graph = FALSE)
+
+# Dendrogram
+fviz_dend(res.hcpc.mca, rect = TRUE,
+          rect_fill = TRUE, show_labels = FALSE,
+          main = "MCA - Dendrogram")
+
+# Final cluster assignments
+mca_groups <- res.hcpc.mca$data.clust$clust
+names(mca_groups) <- rownames(res.hcpc.mca$data.clust)
+k_mca <- 3
+
+table(mca_groups)
+```
+
+```{r mca-map}
+fviz_cluster(res.hcpc.mca,
+             repel = TRUE,
+             show.clust.cent = TRUE,
+             main = "MCA - Factor Map")
+```
+
+HCPC initially suggests five clusters. However, the dendrogram supports a smaller number of clusters, and the silhouette index reaches its maximum for three clusters (0.307). We therefore retain three relatively balanced clusters containing 22, 14 and 24 players. The factor map suggests differences in statistical involvement and playing style, although some overlap remains.
+
+
+## 1d. MCA Cluster Profiling
+
+We describe the clusters using their original numerical statistics, characteristic categories, position and team composition, and representative players.
+
+```{r mca-cluster-means}
+# Align cluster assignments with original data
+mca_group <- mca_groups[rownames(data)]
+
+# Calculate cluster means
+mca_means <- aggregate(data[, num_vars],
+                       by = list(Cluster = mca_group),
+                       FUN = mean)
+
+rownames(mca_means) <- paste("Cluster", mca_means$Cluster)
+round(t(mca_means[, -1]), 2)
+```
+
+```{r mca-cluster-description}
+res.hcpc.mca$desc.var$category
+```
+
+```{r mca-cluster-composition}
+# Position composition (%)
+round(100 * prop.table(table(mca_group, data$POSITION), 1), 1)
+
+# Team composition (%)
+round(100 * prop.table(table(mca_group, data$TEAM), 1), 1)
+```
+
+```{r mca-representative-players}
+res.hcpc.mca$desc.ind$para
+```
+
+**Cluster 1 – Players with restricted playing time (n = 22):** All players in this cluster have below-average playing time, PIR, and total rebounds. They also have the lowest average points (3.72). Guards account for 68.2% of the cluster. Representative players are Brandon Boston Jr. and Sergio Llull.
+
+**Cluster 2 – Rebounding-focused players (n = 14):** This cluster is characterized by above-average total rebounds (92.9% of players), the highest average two-point percentage (61.24%), and below-average assists. It consists exclusively of centers (57.1%) and forwards (42.9%). Representative players are Braxton Key and Khem Birch.
+
+**Cluster 3 – Players with major on-court contributions (n = 24):** All players have above-average playing time and PIR, while 87.5% score above average. This cluster records the highest average points (11.01), assists (2.57), and PIR (12.37). Guards and forwards account for most of the cluster. Representative players are Devon Hall and Tyson Ward.
+
+Players from all four teams appear in each cluster, and no team category significantly characterizes a cluster. Overall, statistical involvement and playing style provide the clearest distinction between the three groups. The profiling results should be interpreted descriptively.
+
+
+
+# Use of AI
+AI was used as a supporting tool to assist with R coding, simplify existing code, and improve the wording and clarity of the written interpretations.

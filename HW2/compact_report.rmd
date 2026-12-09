@@ -220,8 +220,8 @@ for (v in normal_vars) {
 par(mfrow = c(1, 1))
 ```
  
-The tests did not reject normality for these four variables, and the plots support this for FC. TwoP.Pct and STL are only approximately normal (mild left skew and discrete values with slight right skew), and Minutes variable shows light tails, but the tests support its normality and we think that they might provide important information for the analysis.
- 
+The plots support this for FC, which follows the reference line most closely, while TwoP.Pct shows a mild left skew and STL a slight right skew. Minutes deviates more clearly: its histogram is rather flat and the points bend away from the line at both ends, indicating light tails. Despite this, we keep Minutes, since the tests do not reject normality and playing time is a relevant aspect of player performance.
+
 ```{r scale-normal-vars, include=FALSE}
 
 clust_data <- scale(data2[, normal_vars])
@@ -356,11 +356,10 @@ fviz_cluster(km, data = clust_data, repel = TRUE,
              labelsize = 7, main = "k-means clusters")
  
 ```
- 
-```{r kmeans-descriptive}
-# HINT: Descriptive statistics table = mean (and sd) of each variable in
-# each cluster, in ORIGINAL units (not z-scores), so it is easy to read.
-# Compare each cluster's mean with the "Overall" column.
+
+\newpage
+
+```{r kmeans-descriptive, results="asis"}
 desc_mean <- aggregate(data2[, normal_vars],
                        by = list(Cluster = km_groups), FUN = mean)
 desc_sd <- aggregate(data2[, normal_vars],

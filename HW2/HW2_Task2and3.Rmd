@@ -25,7 +25,7 @@ set.seed(42)
 
 We use the same data preparation as in HW1. Player names are assigned as row labels, minutes are converted to numeric values, and only players with at least five minutes and five games are retained.
 
-```{r data-preparation}
+```{r data-preparation, include=FALSE}
 # Import dataset
 data <- read.csv2("euroleague_25_26.csv")
 data$No <- NULL
@@ -355,7 +355,7 @@ for (v in normal_vars) {
 par(mfrow = c(1, 1))
 ```
 
-The tests did not reject normality for these four variables, and the plots support this for FC. TwoP.Pct and STL are only approximately normal (mild left skew and discrete values with slight right skew), and Minutes shows light tails, so its normality is questionable despite the tests. (do we keep minutes? what do you think?)
+The tests did not reject normality for these four variables, and the plots support this for FC. TwoP.Pct and STL are only approximately normal (mild left skew and discrete values with slight right skew), and Minutes variable shows light tails, but the tests support its normality and we think that they might provide important information for the analysis.
 
 ```{r scale-normal-vars}
 # HINT: The selected variables are on different scales (percentages,
@@ -448,6 +448,8 @@ Ward dendogram with 4 clusters gives the most balanced groups of all methods
 ## 2b. Optimal Number of Clusters for k-means
 
 <!--  interpret the three criteria below and decide on k. They may disagree; explain the trade-off. -->
+
+Elbow method shows that 2 clusters give the hightst TWSS score, Pseudo-F index is also higher for 2 clusters. Average silhouette width indicates the best seperation for 2 clusters (it still reaches only 0.284 which is weak/moderate seperation). For 4 clusters average silhouette drops under 0.25 and it indicates no real structure. We can still achieve weak/moderate seperation with 3 clusters (0.25).
 
 ```{r k-selection, fig.height=4}
 # HINT: Three criteria from the cluster lab, all computed with kmeans()

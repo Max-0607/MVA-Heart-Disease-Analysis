@@ -142,14 +142,16 @@ To interpret the MDS dimensions, each dimension is regressed on each original va
 
 ```{r interpretation, results="markup"}
 coords <- data.frame(Dim.1 = mds_gower$points[, 1],
-                     Dim.2 = mds_gower$points[, 2])
+                     Dim.2 = mds_gower$points[, 2],
+                     Dim.3 = mds_gower$points[, 3])
 
 all_vars <- c(numeric_vars, categorical_vars, "heart_disease")
 
 r2_table <- t(sapply(all_vars, function(v) {
   x <- heart_mds[[v]]
   c(Dim.1 = summary(lm(coords$Dim.1 ~ x))$r.squared,
-    Dim.2 = summary(lm(coords$Dim.2 ~ x))$r.squared)
+    Dim.2 = summary(lm(coords$Dim.2 ~ x))$r.squared,
+    Dim.3 = summary(lm(coords$Dim.3 ~ x))$r.squared)
 }))
 
 knitr::kable(round(r2_table[order(-r2_table[, "Dim.1"]), ], 3),

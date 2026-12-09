@@ -38,7 +38,7 @@ data$POSITION <- as.factor(data$POSITION)
 
 The aim is to classify players into their playing position (Guard, Forward, Center) from their statistics. As suggested in the assignment, we renamed the variables whose names contain numbers or special characters.
 
-```{r da-rename}
+```{r da-rename, results='hide'}
 da_data <- data
 names(da_data)[names(da_data) == "X2P."]  <- "TwoPpct"
 names(da_data)[names(da_data) == "X3P."]  <- "ThreePpct"
@@ -51,7 +51,7 @@ da_data$POSITION <- droplevels(da_data$POSITION)
 
 We first select the variables with an approximately normal distribution using the Shapiro–Wilk test (p > 0.05). TR and PIR are not considered as candidates: TR is the exact sum of OR and DR, and PIR is a linear composite of the other statistics. Including them would make the covariance matrices (close to) singular.
 
-```{r da-normality}
+```{r da-normality, results='hide'}
 num_vars_da <- names(da_data)[sapply(da_data, is.numeric)]
 candidates  <- setdiff(num_vars_da, c("TR", "PIR"))
 
@@ -72,14 +72,14 @@ norm_vars <- names(shapiro_p)[shapiro_p > 0.05]
 
 The variables retained for the discriminant analysis are: TwoPpct, STL, FC, Min2
 
-```{r da-group-sizes}
+```{r da-group-sizes,results='hide'}
 pos_counts <- table(da_data$POSITION)
 knitr::kable(t(as.matrix(pos_counts)), caption = 'Number of players per position')
 ```
 
 To test the homogeneity of the variance–covariance matrices across the three positions, we use Box's M test (H0: all group covariance matrices are equal). The test is computed directly from its definition, with the chi-square approximation.
 
-```{r da-boxm}
+```{r da-boxm, results='hide'}
 box_m_test <- function(X, g) {
   X <- as.matrix(X)
   g <- droplevels(as.factor(g))
@@ -114,7 +114,7 @@ Box's M test gives $\chi^2$ = `r round(boxm$statistic, 2)` with `r boxm$df` degr
 
 ## 4b. Discriminant Analysis Model
 
-```{r da-fit}
+```{r da-fit, results='hide'}
 da_formula <- as.formula(paste("POSITION ~", paste(norm_vars, collapse = " + ")))
 
 # Equal priors would also be possible; here priors = group proportions (default)
@@ -183,11 +183,7 @@ Most misclassified Forwards are predicted as Guards or Centers with an equal amo
 
 ## 4d. Press's Q Statistic
 
-To test whether the classification is better than chance, we use Press's Q statistic:
-
-$$Q = \frac{(N - nK)^2}{N(K - 1)}$$
-
-where N is the number of players, n the number of correctly classified players, and K the number of groups. Under H0 (classification by chance), Q follows a $\chi^2$ distribution with 1 degree of freedom (critical value 3.84 at $\alpha$ = 0.05).
+To test whether the classification is better than chance, we use Press's Q statistic. Under H0 (classification by chance), Q follows a $\chi^2$ distribution with 1 degree of freedom (critical value 3.84 at $\alpha$ = 0.05).
 
 ```{r da-pressq}
 press_q <- function(tab) {

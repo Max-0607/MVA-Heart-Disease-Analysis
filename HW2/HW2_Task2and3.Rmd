@@ -4,7 +4,7 @@ author: "Öykü Süoglu, Marcin Olszyna and Maximilian Knell"
 output:
   pdf_document: default
 ---
-
+ 
 ```{r setup, include=FALSE}
 knitr::opts_chunk$set(
   echo = FALSE,
@@ -20,41 +20,41 @@ library(factoextra)
 library(cluster)
 set.seed(42)
 ```
-
+ 
 # Data Preparation
-
+ 
 We use the same data preparation as in HW1. Player names are assigned as row labels, minutes are converted to numeric values, and only players with at least five minutes and five games are retained.
-
+ 
 ```{r data-preparation, include=FALSE}
 # Import dataset
 data <- read.csv2("euroleague_25_26.csv")
 data$No <- NULL
-
+ 
 # Convert minutes
 aux <- strsplit(data$Min, ":")
 data$`Min 2` <- as.numeric(sapply(aux, `[`, 1))
-
+ 
 # Assign player names as row labels
 rownames(data) <- make.unique(as.character(data$PLAYER))
 data$PLAYER <- NULL
 data$Min <- NULL
-
+ 
 # Filter players
 data <- data[data$`Min 2` >= 5 & data$GP >= 5, ]
-
+ 
 # Assign variable types
 data$TEAM <- as.factor(data$TEAM)
 data$POSITION <- as.factor(data$POSITION)
-
+ 
 str(data)
 ```
-
+ 
 # 1. Hierarchical Clustering based on PCA and MCA
-
+ 
 ## 1a. PCA-based Clustering
-
+ 
 We reproduce the PCA from HW1 using standardised numerical variables. TEAM and POSITION are supplementary qualitative variables, while PIR is a supplementary quantitative variable. We retain the first three principal components as decided in HW1. HCPC applies hierarchical clustering using the component scores without additional standardisation.
-
+ 
 ```{r pca}
 quali_vars <- which(names(data) %in% c("TEAM", "POSITION"))
 quanti_vars <- which(names(data) == "PIR")
@@ -63,265 +63,254 @@ pca <- PCA(data, scale.unit = TRUE, ncp = 3,
            graph = FALSE)
 round(pca$eig[1:3, ], 2)
 ```
-
+ 
 ```{r pca-hcpc}
 # Hierarchical clustering on principal components
 res.hcpc.pca <- HCPC(pca, nb.clust = -1,
                     consol = FALSE, graph = FALSE)
-
+ 
 # Dendrogram
 fviz_dend(res.hcpc.pca, rect = TRUE,
           rect_fill = TRUE, show_labels = FALSE,
           main = "PCA - Dendrogram")
-
+ 
 # Cluster sizes
 table(res.hcpc.pca$data.clust$clust)
 ```
-
+ 
 ```{r pca-cluster-selection}
 # Calculate distances between PCA scores
 pca_tree <- res.hcpc.pca$call$t$tree
 pca_dist <- dist(pca$ind$coord[pca_tree$labels, ])
-
+ 
 # Compare cluster numbers using silhouette index
 k_values <- 2:10
-
+ 
 pca_sil <- sapply(k_values, function(k) {
   groups <- cutree(pca_tree, k = k)
   mean(silhouette(groups, pca_dist)[, "sil_width"])
 })
-
+ 
 data.frame(
   Clusters = k_values,
   Silhouette = round(pca_sil, 3)
 )
 ```
-
+ 
 The dendrogram suggests two or three clusters based on the largest jumps in merging height. However, the average silhouette width reaches its maximum for four clusters (0.354). We therefore retain four clusters, although the relatively low silhouette value indicates some overlap between player profiles.
-
-
+ 
+ 
 ```{r pca-map}
 res.hcpc.pca <- HCPC(pca, nb.clust = 4,
                     consol = FALSE, graph = FALSE)
-
+ 
 fviz_dend(res.hcpc.pca, rect = TRUE,
           rect_fill = TRUE, show_labels = FALSE,
           main = "PCA - Dendrogram")
-
+ 
 pca_groups <- res.hcpc.pca$data.clust$clust
 names(pca_groups) <- rownames(res.hcpc.pca$data.clust)
 k_pca <- 4
-
+ 
 table(pca_groups)
 ```
 ```{r inspect-players}
 # Inspect players in the smallest cluster
 data[names(pca_groups)[pca_groups == 4], ]
 ```
-
+ 
 The dendrogram suggests two or three clusters, while the silhouette index reaches its maximum for four clusters (0.354). Although the fourth cluster contains only two players, Nikola Milutinov and Walter Tavares, both are centers with similar statistical profiles and high offensive rebounding averages. We therefore retain four clusters. However, the relatively low silhouette value indicates limited separation between clusters.
-
+ 
 ## 1b. PCA Cluster Profiling
-
+ 
 We describe the clusters using their original numerical statistics, position and team composition, and the players closest to each cluster centre. Supplementary variables help interpretation without influencing the PCA-based partition.
-
+ 
 ```{r pca-cluster-means}
 # Align cluster assignments with original data
 pca_group <- pca_groups[rownames(data)]
-
+ 
 # Select numerical variables
 num_vars <- sapply(data, is.numeric)
-
+ 
 # Calculate cluster means
 pca_means <- aggregate(data[, num_vars],
                        by = list(Cluster = pca_group),
                        FUN = mean)
-
+ 
 rownames(pca_means) <- paste("Cluster", pca_means$Cluster)
 round(t(pca_means[, -1]), 2)
 ```
-
+ 
 ```{r pca-cluster-description}
 res.hcpc.pca$desc.var$quanti
 res.hcpc.pca$desc.var$category
 ```
-
+ 
 ```{r pca-cluster-composition}
 # Position composition (%)
 round(100 * prop.table(table(pca_group, data$POSITION), 1), 1)
-
+ 
 # Team composition (%)
 round(100 * prop.table(table(pca_group, data$TEAM), 1), 1)
 ```
-
+ 
 ```{r pca-representative-players}
 res.hcpc.pca$desc.ind$para
 ```
-
+ 
 **Cluster 1 – Players with limited court time (n = 21):** These players have considerably below-average playing time (10.86 minutes), points (3.86), and PIR (3.28). The cluster mainly consists of guards (66.7%). Representative players are Armando Bacot Jr. and David Kramer.
-
+ 
 **Cluster 2 – Rebound-oriented role players (n = 18):** This cluster is characterized by above-average two-point shooting (61.05%) and rebounds (3.42), but below-average assists (0.94). It mainly consists of forwards (50.0%) and centers (44.4%). Representative players are Gabriel Deck and Mikael Jantunen.
-
+ 
 **Cluster 3 – Scoring and playmaking players (n = 19):** These players have the highest average points (11.43), assists (2.91), and playing time (21.79 minutes). The cluster consists exclusively of guards and forwards. Representative players are Devon Hall and Brancou Badio.
-
+ 
 **Cluster 4 – Dominant centers (n = 2):** Nikola Milutinov and Walter Tavares form a distinct cluster characterized by high rebounds (6.90), blocks (1.20), and PIR (17.45), with a three-point shooting percentage of zero. Although small, this cluster represents a distinctive playing profile and should be interpreted with caution.
-
+ 
 Overall, the clusters differ primarily in statistical involvement and playing style. Players from different teams are distributed across the clusters, suggesting that playing characteristics are more relevant to the partition than team membership. The profiling results are interpreted descriptively, as the clusters were constructed from the same performance data.
-
-
+ 
+ 
 ## 1c. MCA-based Clustering
-
+ 
 We reproduce the MCA from HW1 by converting all numerical variables into above- and below-average categories. TEAM and POSITION remain active categorical variables. We retain the five dimensions stored in the original MCA from HW1.
-
+ 
 ```{r mca}
 # Convert numerical variables into binary categories
 mca_data <- data
-
+ 
 mca_data[num_vars] <- lapply(mca_data[num_vars], function(x) {
   factor(ifelse(x > mean(x),
                 "Over average", "Below average"))
 })
-
+ 
 # Apply MCA
 mca <- MCA(mca_data, ncp = 5, graph = FALSE)
-
+ 
 round(mca$eig[1:5, ], 2)
 ```
-
+ 
 ```{r mca-hcpc}
 # Hierarchical clustering on MCA coordinates
 res.hcpc.mca <- HCPC(mca, nb.clust = -1,
                     consol = FALSE, graph = FALSE)
-
+ 
 # Dendrogram
 fviz_dend(res.hcpc.mca, rect = TRUE,
           rect_fill = TRUE, show_labels = FALSE,
           main = "MCA - Dendrogram")
-
+ 
 # Cluster sizes
 table(res.hcpc.mca$data.clust$clust)
 ```
-
+ 
 ```{r mca-cluster-selection}
 # Calculate distances between MCA coordinates
 mca_tree <- res.hcpc.mca$call$t$tree
 mca_dist <- dist(mca$ind$coord[mca_tree$labels, ])
-
+ 
 # Compare cluster numbers using silhouette index
 k_values <- 2:10
-
+ 
 mca_sil <- sapply(k_values, function(k) {
   groups <- cutree(mca_tree, k = k)
   mean(silhouette(groups, mca_dist)[, "sil_width"])
 })
-
+ 
 data.frame(
   Clusters = k_values,
   Silhouette = round(mca_sil, 3)
 )
 ```
-
-
+ 
+ 
 ```{r mca-final-clusters}
 # Final hierarchical clustering
 res.hcpc.mca <- HCPC(mca, nb.clust = 3,
                     consol = FALSE, graph = FALSE)
-
+ 
 # Dendrogram
 fviz_dend(res.hcpc.mca, rect = TRUE,
           rect_fill = TRUE, show_labels = FALSE,
           main = "MCA - Dendrogram")
-
+ 
 # Final cluster assignments
 mca_groups <- res.hcpc.mca$data.clust$clust
 names(mca_groups) <- rownames(res.hcpc.mca$data.clust)
 k_mca <- 3
-
+ 
 table(mca_groups)
 ```
-
+ 
 ```{r mca-map}
 fviz_cluster(res.hcpc.mca,
              repel = TRUE,
              show.clust.cent = TRUE,
              main = "MCA - Factor Map")
 ```
-
+ 
 HCPC initially suggests five clusters. However, the dendrogram supports a smaller number of clusters, and the silhouette index reaches its maximum for three clusters (0.307). We therefore retain three relatively balanced clusters containing 22, 14 and 24 players. The factor map suggests differences in statistical involvement and playing style, although some overlap remains.
-
-
+ 
+ 
 ## 1d. MCA Cluster Profiling
-
+ 
 We describe the clusters using their original numerical statistics, characteristic categories, position and team composition, and representative players.
-
+ 
 ```{r mca-cluster-means}
 # Align cluster assignments with original data
 mca_group <- mca_groups[rownames(data)]
-
+ 
 # Calculate cluster means
 mca_means <- aggregate(data[, num_vars],
                        by = list(Cluster = mca_group),
                        FUN = mean)
-
+ 
 rownames(mca_means) <- paste("Cluster", mca_means$Cluster)
 round(t(mca_means[, -1]), 2)
 ```
-
+ 
 ```{r mca-cluster-description}
 res.hcpc.mca$desc.var$category
 ```
-
+ 
 ```{r mca-cluster-composition}
 # Position composition (%)
 round(100 * prop.table(table(mca_group, data$POSITION), 1), 1)
-
+ 
 # Team composition (%)
 round(100 * prop.table(table(mca_group, data$TEAM), 1), 1)
 ```
-
+ 
 ```{r mca-representative-players}
 res.hcpc.mca$desc.ind$para
 ```
-
+ 
 **Cluster 1 – Players with restricted playing time (n = 22):** All players in this cluster have below-average playing time, PIR, and total rebounds. They also have the lowest average points (3.72). Guards account for 68.2% of the cluster. Representative players are Brandon Boston Jr. and Sergio Llull.
-
+ 
 **Cluster 2 – Rebounding-focused players (n = 14):** This cluster is characterized by above-average total rebounds (92.9% of players), the highest average two-point percentage (61.24%), and below-average assists. It consists exclusively of centers (57.1%) and forwards (42.9%). Representative players are Braxton Key and Khem Birch.
-
+ 
 **Cluster 3 – Players with major on-court contributions (n = 24):** All players have above-average playing time and PIR, while 87.5% score above average. This cluster records the highest average points (11.01), assists (2.57), and PIR (12.37). Guards and forwards account for most of the cluster. Representative players are Devon Hall and Tyson Ward.
-
+ 
 Players from all four teams appear in each cluster, and no team category significantly characterizes a cluster. Overall, statistical involvement and playing style provide the clearest distinction between the three groups. The profiling results should be interpreted descriptively.
-
-
-
+ 
+ 
+ 
 # 2. Classical Hierarchical Clustering and k-means
-
-<!-- short intro. Say that in this part we only use the variables that are approximately Normal, and that we cluster the scaled raw variables directly (not PCA/MCA scores as in Part 1). -->
+ 
 In this part we use variables that are approximately Normal and we cluster the scaled variables directly.
-
+ 
 ## Selecting Normally Distributed Variables
 
-<!-- explain the rule used to call a variable "approximately Normal" (Shapiro-Wilk and Kolmogorov-Smirnov p-values > 0.05, as in the Hotelling T2 lab) and list which variables were kept. -->
-For the selection of approximately normally distributed variables we used Shapiro-Wilk and Kolmogorov-Smirnov p-values
+To select approximately normally distributed variables, we applied the Shapiro-Wilk and Kolmogorov-Smirnov tests and kept the variables for which neither test rejected normality at the 5% level. Four variables were retained: two-point percentage (TwoP.Pct), steals (STL), fouls drawn (FC) and minutes played (Minutes).
+ 
+```{r normality-tests, include=FALSE}
 
-```{r normality-tests}
-# HINT: The NOTE in the instructions recommends renaming variables that
-# contain numbers or symbols (2P%, 3P%, FT%, "Min 2"). We work on a copy
-# called `data2` so Part 1 code is not affected.
 data2 <- data
 names(data2)[names(data2) == "X2P."]  <- "TwoP.Pct"
 names(data2)[names(data2) == "X3P."]  <- "ThreeP.Pct"
 names(data2)[names(data2) == "FT."]   <- "FT.Pct"
 names(data2)[names(data2) == "Min 2"] <- "Minutes"
-
-# All numerical variables (PIR included, it is a numeric variable too)
+ 
 num_names <- names(data2)[sapply(data2, is.numeric)]
 
-# HINT: Same approach as in the Hotelling T2 lab (Swiss banknote):
-#  - Shapiro-Wilk (shapiro.test): H0 = the variable is Normal. More powerful.
-#  - Kolmogorov-Smirnov (ks.test vs. a Normal with the sample mean and sd):
-#    same H0, less powerful, so it rejects less often.
-#  A variable is kept if NEITHER test rejects Normality at alpha = 0.05.
-#  suppressWarnings() hides the "ties" warning of ks.test (values are rounded).
 normality <- data.frame(
   Variable  = num_names,
   Shapiro_p = sapply(num_names, function(v) shapiro.test(data2[[v]])$p.value),
@@ -335,15 +324,12 @@ rownames(normality) <- NULL
 normality$Shapiro_p <- round(normality$Shapiro_p, 4)
 normality$KS_p <- round(normality$KS_p, 4)
 normality
-
+ 
 normal_vars <- normality$Variable[normality$Normal]
 normal_vars
 ```
-
+ 
 ```{r normality-plots, fig.height=6}
-# HINT: Always look at the plots as well, a test alone is not enough.
-# A Normal variable gives a bell-shaped histogram and points close to
-# the red line in the QQ plot.
 par(mfrow = c(2, length(normal_vars)))
 for (v in normal_vars) {
   hist(data2[[v]], main = v, xlab = v, col = "lightblue")
@@ -354,19 +340,15 @@ for (v in normal_vars) {
 }
 par(mfrow = c(1, 1))
 ```
-
+ 
 The tests did not reject normality for these four variables, and the plots support this for FC. TwoP.Pct and STL are only approximately normal (mild left skew and discrete values with slight right skew), and Minutes variable shows light tails, but the tests support its normality and we think that they might provide important information for the analysis.
+ 
+```{r scale-normal-vars, include=FALSE}
 
-```{r scale-normal-vars}
-# HINT: The selected variables are on different scales (percentages,
-# minutes, counts), so we standardise them. Otherwise the variable with
-# the largest variance (e.g. TwoP.Pct) would dominate the Euclidean distance.
 clust_data <- scale(data2[, normal_vars])
-
-# HINT: Full player names make the dendrograms unreadable, so we build a
-# short unique code: initials of the first names + first 4 letters of the
-# surname (e.g. "THOMAS WALKUP" -> "TWALK"). make.unique() adds 1, 2, ...
-# if two players end up with the same code, so every code stays unique.
+ 
+# Full player names made the dendrograms unreadable, so we build a short unique code: initials of the
+# first names + first 4 letters of the surname (e.g. "THOMAS WALKUP" -> "TWALK")
 make_code <- function(x) {
   x <- toupper(gsub("\\.[0-9]+$", "", x))   # drop the make.unique suffix
   sapply(strsplit(trimws(x), "[^A-Za-z]+"), function(p) {
@@ -378,95 +360,77 @@ make_code <- function(x) {
     paste0(paste(substr(first, 1, 1), collapse = ""), substr(last, 1, 4))
   })
 }
-
+ 
 rownames(clust_data) <- make.unique(make_code(rownames(data2)), sep = "")
-
-# Lookup table: code -> full name (keep it, you need it when you comment
-# on single players in the dendrogram)
+ 
 player_codes <- data.frame(Code = rownames(clust_data),
                            Player = rownames(data2))
 head(player_codes)
 
-# Outlier check as in the cluster lab: any |z-score| > 3?
-# HINT: Single linkage and k-means are sensitive to extreme points.
-# If a player shows up here, look at him in the dendrogram and decide
-# whether to keep him. We keep all players by default.
 boxplot(clust_data, main = "Standardised variables (|z| > 3 = extreme)",
         col = "lightgray")
 abline(h = c(-3, 3), col = "red", lty = 2)
 which(apply(abs(clust_data), 1, max) > 3)
-
-# Euclidean distance matrix (used by hclust and silhouette)
+ 
 d <- dist(clust_data, method = "euclidean")
 ```
-
+ 
 ## 2a. Dendrograms
-
-<!-- compare the linkage methods. Which one gives the most balanced and interpretable tree? Mention chaining in single linkage, if you see it. -->
-
-```{r dendrograms, fig.height=8, fig.width=10}
-# HINT: Same 5 linkage methods as in the cluster lab:
-#  - single:   distance between the CLOSEST points -> long "chains"
-#  - complete: distance between the FARTHEST points -> compact clusters
-#  - average:  mean of all pairwise distances (compromise)
-#  - ward.D2:  merges the pair that increases within-cluster variance least
-#              -> balanced, spherical clusters (similar logic to k-means)
-#  - centroid: distance between cluster centroids (can give "inversions")
+ 
+```{r dendrograms, fig.height=8, fig.width=10, fig.show="hide"}
 methods <- c("single", "complete", "average", "ward.D2", "centroid")
 fits <- lapply(methods, function(m) hclust(d, method = m))
 names(fits) <- methods
-
+ 
 par(mfrow = c(3, 2), cex = 0.6)
 for (m in methods) {
   plot(fits[[m]], main = paste("Dendrogram -", m), xlab = "", sub = "")
 }
 par(mfrow = c(1, 1))
 ```
-
-```{r ward-dendrogram}
-# HINT: Change `chosen_method` if you prefer another linkage, and
-# `k_hc` to the number of clusters you read from the biggest jump in
-# height (cut the tree where the vertical lines are longest).
+ 
+```{r ward-dendrogram, fig.show="hide", results="hide"}
 chosen_method <- "ward.D2"
-k_hc <- 4
-
+k_hc <- 2
+ 
 hc_fit <- fits[[chosen_method]]
 plot(hc_fit, main = paste("Dendrogram -", chosen_method),
      xlab = "", sub = "", cex = 0.6)
 rect.hclust(hc_fit, k = k_hc, border = "red")
-
+ 
 # Merging heights of the last steps: a large jump = natural cut
 round(rev(tail(hc_fit$height, 8)), 2)
-
+ 
 hc_groups <- cutree(hc_fit, k = k_hc)
 table(hc_groups)
 ```
+ 
+```{r dendrograms-compact, fig.height=4.2, fig.width=10, out.width="100%"}
+par(mfrow = c(2, 3), mar = c(1, 4, 2.5, 1), cex = 0.6)
+for (m in methods) {
+  plot(fits[[m]], labels = FALSE, main = m, xlab = "", sub = "",
+       ylab = "Height")
+}
+plot(hc_fit, labels = FALSE, xlab = "", sub = "", ylab = "Height",
+     main = paste0(chosen_method, ", k = ", k_hc))
+rect.hclust(hc_fit, k = k_hc, border = "red")
+par(mfrow = c(1, 1))
+```
 
-<!-- state which method you chose and why, and how many clusters the dendrogram suggests. -->
-Ward dendogram with 4 clusters gives the most balanced groups of all methods
+Comparing to other methods, Ward's method produces the most balanced tree with the clearest jumps in merging height, so we choose Ward.D2.
 
+In the Ward dendrogram, the largest jump occurs at the final merge, which suggests two main groups of players. A smaller jump also supports a split into three groups, which could describe player profiles in more detail, but the evidence for it is weaker. We therefore consider two clusters to be present in the data.
+ 
 ## 2b. Optimal Number of Clusters for k-means
-
-<!--  interpret the three criteria below and decide on k. They may disagree; explain the trade-off. -->
-
-Elbow method shows that 2 clusters give the hightst TWSS score, Pseudo-F index is also higher for 2 clusters. Average silhouette width indicates the best seperation for 2 clusters (it still reaches only 0.284 which is weak/moderate seperation). For 4 clusters average silhouette drops under 0.25 and it indicates no real structure. We can still achieve weak/moderate seperation with 3 clusters (0.25).
-
-```{r k-selection, fig.height=4}
-# HINT: Three criteria from the cluster lab, all computed with kmeans()
-#  - TWSS (total within sum of squares): always decreases with k,
-#    look for the "elbow" where the decrease flattens.
-#  - Pseudo-F (Calinski-Harabasz): (B/(k-1)) / (W/(n-k)), higher = better.
-#  - Average silhouette width: higher = better separated clusters
-#    (> 0.5 strong, 0.25-0.5 weak/moderate, < 0.25 no real structure).
-# nstart = 25 runs k-means from 25 random starts and keeps the best one,
-# which makes results much more stable.
+ 
+```{r k-selection, fig.height=2.8, fig.width=10, out.width="100%", results="hide"}
 set.seed(42)
 k_values <- 2:10
 n <- nrow(clust_data)
-
+ 
 km_list <- lapply(k_values, function(k)
   kmeans(clust_data, centers = k, nstart = 25))
-
+ 
 twss <- sapply(km_list, function(k) k$tot.withinss)
 pseudo_f <- sapply(seq_along(k_values), function(i) {
   k <- k_values[i]
@@ -474,8 +438,8 @@ pseudo_f <- sapply(seq_along(k_values), function(i) {
 })
 avg_sil <- sapply(km_list, function(k)
   mean(silhouette(k$cluster, d)[, "sil_width"]))
-
-par(mfrow = c(1, 3))
+ 
+par(mfrow = c(1, 3), mar = c(4, 4, 2, 1))
 plot(k_values, twss, type = "b", xlab = "Number of clusters",
      ylab = "TWSS", main = "Elbow (TWSS)")
 plot(k_values, pseudo_f, type = "b", xlab = "Number of clusters",
@@ -483,7 +447,7 @@ plot(k_values, pseudo_f, type = "b", xlab = "Number of clusters",
 plot(k_values, avg_sil, type = "b", xlab = "Number of clusters",
      ylab = "Average silhouette", main = "Silhouette index")
 par(mfrow = c(1, 1))
-
+ 
 data.frame(
   Clusters   = k_values,
   TWSS       = round(twss, 2),
@@ -492,35 +456,28 @@ data.frame(
 )
 ```
 
-## 2c. k-means Clustering and Interpretation
+The elbow plot shows the largest decrease in TWSS from two to three clusters, after which the curve flattens gradually, so it does not give a sharp elbow. The Pseudo-F index and the average silhouette width are both highest for two clusters. Even so, a silhouette of 0.284 indicates only weak to moderate separation. For three clusters the silhouette drops to about 0.25, at the border of no real structure. Since two of the three criteria favour two clusters as the optimum, and this agrees with the largest jump in the Ward dendrogram, we choose k = 2. Three clusters could reveal a further distinction between groups of players, but they are less well separated.
 
-```{r kmeans}
-# HINT: Set `k_km` to the number you decided in 2b.
-# set.seed() makes the random starting centres reproducible.
-k_km <- 3
+## 2c. k-means Clustering and Interpretation
+ 
+```{r kmeans, results="hide"}
+k_km <- 2
 set.seed(42)
 km <- kmeans(clust_data, centers = k_km, nstart = 25)
-
+ 
 km_groups <- km$cluster
 table(km_groups)
+ 
 
-# HINT: betweenss / totss = share of total variance explained by the
-# partition (closer to 1 = more compact, better separated clusters).
 round(km$betweenss / km$totss, 3)
 ```
-
-```{r kmeans-plots, fig.show="hold", out.width="49%", fig.width=6, fig.height=5}
-# HINT: fviz_cluster draws the clusters on the first 2 PCs of the
-# clustering variables (only for visualisation).
+ 
+```{r kmeans-plots, out.width="60%", fig.width=6, fig.height=4.5}
 fviz_cluster(km, data = clust_data, repel = TRUE,
              labelsize = 7, main = "k-means clusters")
-
-# Silhouette plot: bars below 0 = players probably in the wrong cluster
-fviz_silhouette(silhouette(km_groups, d), print.summary = FALSE)
+ 
 ```
-
-<!--  describe what the cluster plot and silhouette plot show (overlap, badly assigned players). -->
-
+ 
 ```{r kmeans-descriptive}
 # HINT: Descriptive statistics table = mean (and sd) of each variable in
 # each cluster, in ORIGINAL units (not z-scores), so it is easy to read.
@@ -529,7 +486,7 @@ desc_mean <- aggregate(data2[, normal_vars],
                        by = list(Cluster = km_groups), FUN = mean)
 desc_sd <- aggregate(data2[, normal_vars],
                      by = list(Cluster = km_groups), FUN = sd)
-
+ 
 desc_table <- data.frame(
   Variable = normal_vars,
   sapply(seq_len(k_km), function(k)
@@ -545,82 +502,19 @@ desc_table <- rbind(desc_table,
                       as.character(nrow(data2))))
 knitr::kable(desc_table, caption = "k-means clusters: mean (sd)")
 ```
-
-```{r kmeans-other-vars}
-# HINT: The other (non-Normal) variables were not used to build the
-# clusters, but their means still help you to describe the players
-# (e.g. points, rebounds, assists, PIR).
-other_vars <- setdiff(num_names, normal_vars)
-km_other <- aggregate(data2[, other_vars],
-                      by = list(Cluster = km_groups), FUN = mean)
-rownames(km_other) <- paste("Cluster", km_other$Cluster)
-round(t(km_other[, -1]), 2)
-
-# Position and team composition (%) of each cluster
-round(100 * prop.table(table(km_groups, data2$POSITION), 1), 1)
-round(100 * prop.table(table(km_groups, data2$TEAM), 1), 1)
-
-# Players in each cluster
-split(rownames(data2), km_groups)
-```
-
-<!-- name and interpret each k-means cluster (n, key variables above/below the overall mean, dominant positions, example players), in the same style as Max's profiling in 1b and 1d. -->
-
-**Cluster 1 – ... (n = ...):** ...
-
-**Cluster 2 – ... (n = ...):** ...
-
-**Cluster 3 – ... (n = ...):** ...
-
-```{r hc-vs-kmeans}
-# HINT: Do the hierarchical clusters (2a) and k-means clusters (2c) agree?
-# Cluster numbers are arbitrary labels, so look for rows/columns where
-# most players fall into one cell, not for a perfect diagonal.
-table(Hierarchical = hc_groups, KMeans = km_groups)
-```
+ 
+**Cluster 1 - Players with limited playing time (n = 22):** These players are below the overall mean on all four variables. They play considerably fewer minutes (11.0 vs 16.32), record fewer steals (0.33) and draw fewer fouls (1.48). They also have a lower two-point percentage (47.73%) with a large spread (sd 11.9), which suggests that their shooting efficiency varies a lot, possibly because of their few attempts. Examples include Sergio Llull.
+ 
+**Cluster 2 - Regular rotation players (n = 38):** These players are above the overall mean on all variables. They play about 19.4 minutes per game, record more steals (0.63), draw more fouls (2.02) and have a higher two-point percentage (57.88%). Examples include Walter Tavares, Thomas Walkup and Devon Hall.
 
 # 3. Conclusion
 
-```{r comparison}
-# HINT: Cross-tables between the partitions of Part 1 and Part 2.
-# Strong agreement = most players of one cluster fall into one column.
-pca_g <- pca_groups[rownames(data2)]
-mca_g <- mca_groups[rownames(data2)]
+We applied four clustering approaches. HCPC on the first three principal components produced four clusters (sizes 21, 18, 19 and 2) with the highest average silhouette width (0.354). HCPC on the MCA dimensions gave three more balanced clusters (22, 14 and 24) with a silhouette of 0.307. Hierarchical clustering with Ward's method and k-means, both using only the four approximately Normal variables, suggested two clusters, and k-means reached a silhouette of 0.284. All silhouette values indicate only weak to moderate separation. Because each was computed in a different space, they should be compared with caution.
 
-table(PCA_HCPC = pca_g, KMeans = km_groups)
-table(MCA_HCPC = mca_g, KMeans = km_groups)
-table(PCA_HCPC = pca_g, MCA_HCPC = mca_g)
+The methods differ mainly in the information they use. The PCA-based approach uses all numerical variables while reducing noise, and it yields the most detailed profiles: limited-minute players, rebound-oriented role players, scorers and playmakers, and dominant centers. The MCA approach also uses all variables, but converting them into above- and below-average categories loses information. Even so, it gives balanced and easy-to-interpret groups. Ward and k-means rely on only four variables, so their partition mainly separates players by playing time and involvement, and says little about playing style.
 
-# HINT: Summary table of the four methods. Each silhouette is computed in
-# the space the method used (PCA scores, MCA scores, scaled Normal
-# variables), so compare them with care: they are not on exactly the
-# same footing. Also think about which variables each method used,
-# how interpretable the clusters are, and how balanced their sizes are.
-pca_sil_final <- mean(silhouette(as.integer(pca_g),
-                                 dist(pca$ind$coord[rownames(data2), ]))[, 3])
-mca_sil_final <- mean(silhouette(as.integer(mca_g),
-                                 dist(mca$ind$coord[rownames(data2), ]))[, 3])
-hc_sil_final  <- mean(silhouette(hc_groups, d)[, 3])
-km_sil_final  <- mean(silhouette(km_groups, d)[, 3])
-
-data.frame(
-  Method = c("HCPC on PCA", "HCPC on MCA",
-             paste("Hierarchical (", chosen_method, ")"), "k-means"),
-  Variables = c("All numerical (3 PCs)", "All, categorised (5 dims)",
-                "Normal variables only", "Normal variables only"),
-  Clusters = c(k_pca, k_mca, k_hc, k_km),
-  Sizes = c(paste(table(pca_g), collapse = "/"),
-            paste(table(mca_g), collapse = "/"),
-            paste(table(hc_groups), collapse = "/"),
-            paste(table(km_groups), collapse = "/")),
-  Silhouette = round(c(pca_sil_final, mca_sil_final,
-                       hc_sil_final, km_sil_final), 3)
-)
-```
-
-<!-- compare the methods (information used, number and size of clusters, separation, interpretability, agreement between partitions) and say which one you would prefer and why. -->
-
-...
-
+Overall, we would prefer HCPC on PCA, because it uses the most information, achieves the best separation and gives the most interpretable player profiles. Its main drawback is the very small fourth cluster, which should be interpreted with caution. If balanced cluster sizes were more important, the MCA-based clustering would be a reasonable alternative.
+ 
 # Use of AI
 AI was used as a supporting tool to assist with R coding, simplify existing code, and improve the wording and clarity of the written interpretations.
+ 

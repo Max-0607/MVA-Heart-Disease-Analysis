@@ -12,6 +12,7 @@ knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
 library(FactoMineR)
 library(factoextra)
 library(cluster)
+library(MASS)
 set.seed(42)
 ```
 
@@ -70,6 +71,8 @@ plot(k_values, pca_sil, type = "b", pch = 19,
 
 The dendrogram suggests two or three clusters, but the silhouette is highest for four (0.354 versus 0.347 for three). We retain four clusters (21, 18, 19 and 2 players), since Milutinov and Tavares form a distinctive rebounding group. The modest silhouette indicates limited separation.
 
+\newpage
+
 ## 1b. PCA Cluster Profiling
 
 ```{r pca-profiling, include=FALSE}
@@ -88,7 +91,6 @@ knitr::kable(round(t(pca_means[, selected]), 2), booktabs = TRUE,
              col.names = paste("Cluster", pca_means$Cluster))
 ```
 
-\newpage
 
 **Cluster 1 -- Players with limited court time (n = 21):** Low minutes (10.86), points (3.86) and PIR (3.28) reflect limited statistical involvement. Guards account for 66.7%. Representative players are Armando Bacot Jr. and David Kramer.
 
@@ -166,6 +168,401 @@ The map shows lower involvement on the negative side of Dimension 1 and stronger
 **Cluster 3 -- Players with major on-court contributions (n = 24):** All have above-average minutes and PIR, and 87.5% score above average. Devon Hall and Tyson Ward are representative. Unlike PCA, Milutinov and Tavares belong to this larger group.
 
 All four teams appear in every MCA cluster; no team category is identified as characteristic. POSITION and PIR are active in MCA, so these profiles are descriptive rather than independent validation.
+
+\newpage
+
+# 2. Classical Hierarchical Clustering and k-means
+ 
+In this part we use variables that are approximately Normal and we cluster the scaled variables directly.
+ 
+## Selecting Normally Distributed Variables
+
+To select approximately normally distributed variables, we applied the Shapiro-Wilk and Kolmogorov-Smirnov tests and kept the variables for which neither test rejected normality at the 5% level. Four variables were retained: two-point percentage (TwoP.Pct), steals (STL), fouls drawn (FC) and minutes played (Minutes).
+ 
+```{r normality-tests, include=FALSE}
+
+data2 <- data
+names(data2)[names(data2) == "X2P."]  <- "TwoP.Pct"
+names(data2)[names(data2) == "X3P."]  <- "ThreeP.Pct"
+names(data2)[names(data2) == "FT."]   <- "FT.Pct"
+names(data2)[names(data2) == "Min 2"] <- "Minutes"
+ 
+num_names <- names(data2)[sapply(data2, is.numeric)]
+
+normality <- data.frame(
+  Variable  = num_names,
+  Shapiro_p = sapply(num_names, function(v) shapiro.test(data2[[v]])$p.value),
+  KS_p      = sapply(num_names, function(v) {
+    x <- data2[[v]]
+    suppressWarnings(ks.test(x, "pnorm", mean = mean(x), sd = sd(x))$p.value)
+  })
+)
+normality$Normal <- normality$Shapiro_p > 0.05 & normality$KS_p > 0.05
+rownames(normality) <- NULL
+normality$Shapiro_p <- round(normality$Shapiro_p, 4)
+normality$KS_p <- round(normality$KS_p, 4)
+normality
+ 
+normal_vars <- normality$Variable[normality$Normal]
+normal_vars
+```
+ 
+```{r normality-plots, fig.height=3.2, fig.width=10, out.width="100%"}
+par(mfrow = c(2, length(normal_vars)), mar = c(2.5, 2.5, 1.8, 0.5),
+    mgp = c(1.4, 0.4, 0), cex = 0.6)
+for (v in normal_vars) {
+  hist(data2[[v]], main = v, xlab = "", ylab = "", col = "lightblue")
+}
+for (v in normal_vars) {
+  qqnorm(data2[[v]], main = paste("QQ -", v), xlab = "", ylab = "")
+  qqline(data2[[v]], col = "red")
+}
+par(mfrow = c(1, 1))
+```
+ 
+The tests did not reject normality for these four variables, and the plots support this for FC. TwoP.Pct and STL are only approximately normal (mild left skew and discrete values with slight right skew), and Minutes variable shows light tails, but the tests support its normality and we think that they might provide important information for the analysis.
+ 
+```{r scale-normal-vars, include=FALSE}
+
+clust_data <- scale(data2[, normal_vars])
+ 
+# Full player names made the dendrograms unreadable, so we build a short unique code: initials of the
+# first names + first 4 letters of the surname (e.g. "THOMAS WALKUP" -> "TWALK")
+make_code <- function(x) {
+  x <- toupper(gsub("\\.[0-9]+$", "", x))   # drop the make.unique suffix
+  sapply(strsplit(trimws(x), "[^A-Za-z]+"), function(p) {
+    p <- p[nchar(p) > 0]
+    suf <- p %in% c("JR", "SR", "II", "III", "IV")   # ignore JR., III, ...
+    if (!all(suf)) p <- p[!suf]
+    last <- p[length(p)]
+    first <- p[-length(p)]
+    paste0(paste(substr(first, 1, 1), collapse = ""), substr(last, 1, 4))
+  })
+}
+ 
+rownames(clust_data) <- make.unique(make_code(rownames(data2)), sep = "")
+ 
+player_codes <- data.frame(Code = rownames(clust_data),
+                           Player = rownames(data2))
+head(player_codes)
+
+boxplot(clust_data, main = "Standardised variables (|z| > 3 = extreme)",
+        col = "lightgray")
+abline(h = c(-3, 3), col = "red", lty = 2)
+which(apply(abs(clust_data), 1, max) > 3)
+ 
+d <- dist(clust_data, method = "euclidean")
+```
+ 
+## 2a. Dendrograms
+ 
+```{r dendrograms, fig.height=8, fig.width=10, fig.show="hide"}
+methods <- c("single", "complete", "average", "ward.D2", "centroid")
+fits <- lapply(methods, function(m) hclust(d, method = m))
+names(fits) <- methods
+ 
+par(mfrow = c(3, 2), cex = 0.6)
+for (m in methods) {
+  plot(fits[[m]], main = paste("Dendrogram -", m), xlab = "", sub = "")
+}
+par(mfrow = c(1, 1))
+```
+ 
+```{r ward-dendrogram, fig.show="hide", results="hide"}
+chosen_method <- "ward.D2"
+k_hc <- 2
+ 
+hc_fit <- fits[[chosen_method]]
+plot(hc_fit, main = paste("Dendrogram -", chosen_method),
+     xlab = "", sub = "", cex = 0.6)
+rect.hclust(hc_fit, k = k_hc, border = "red")
+ 
+# Merging heights of the last steps: a large jump = natural cut
+round(rev(tail(hc_fit$height, 8)), 2)
+ 
+hc_groups <- cutree(hc_fit, k = k_hc)
+table(hc_groups)
+```
+ 
+```{r dendrograms-compact, fig.height=4.2, fig.width=10, out.width="100%"}
+par(mfrow = c(2, 3), mar = c(1, 4, 2.5, 1), cex = 0.6)
+for (m in methods) {
+  plot(fits[[m]], labels = FALSE, main = m, xlab = "", sub = "",
+       ylab = "Height")
+}
+plot(hc_fit, labels = FALSE, xlab = "", sub = "", ylab = "Height",
+     main = paste0(chosen_method, ", k = ", k_hc))
+rect.hclust(hc_fit, k = k_hc, border = "red")
+par(mfrow = c(1, 1))
+```
+
+Comparing to other methods, Ward's method produces the most balanced tree with the clearest jumps in merging height, so we choose Ward.D2.
+
+In the Ward dendrogram, the largest jump occurs at the final merge, which suggests two main groups of players. A smaller jump also supports a split into three groups, which could describe player profiles in more detail, but the evidence for it is weaker. We therefore consider two clusters to be present in the data.
+ 
+## 2b. Optimal Number of Clusters for k-means
+ 
+```{r k-selection, fig.height=2.8, fig.width=10, out.width="100%", results="hide"}
+set.seed(42)
+k_values <- 2:10
+n <- nrow(clust_data)
+ 
+km_list <- lapply(k_values, function(k)
+  kmeans(clust_data, centers = k, nstart = 25))
+ 
+twss <- sapply(km_list, function(k) k$tot.withinss)
+pseudo_f <- sapply(seq_along(k_values), function(i) {
+  k <- k_values[i]
+  (km_list[[i]]$betweenss * (n - k)) / (km_list[[i]]$tot.withinss * (k - 1))
+})
+avg_sil <- sapply(km_list, function(k)
+  mean(silhouette(k$cluster, d)[, "sil_width"]))
+ 
+par(mfrow = c(1, 3), mar = c(4, 4, 2, 1))
+plot(k_values, twss, type = "b", xlab = "Number of clusters",
+     ylab = "TWSS", main = "Elbow (TWSS)")
+plot(k_values, pseudo_f, type = "b", xlab = "Number of clusters",
+     ylab = "Pseudo-F", main = "Pseudo-F index")
+plot(k_values, avg_sil, type = "b", xlab = "Number of clusters",
+     ylab = "Average silhouette", main = "Silhouette index")
+par(mfrow = c(1, 1))
+ 
+data.frame(
+  Clusters   = k_values,
+  TWSS       = round(twss, 2),
+  Pseudo_F   = round(pseudo_f, 2),
+  Silhouette = round(avg_sil, 3)
+)
+```
+
+The elbow plot shows the largest decrease in TWSS from two to three clusters, after which the curve flattens gradually, so it does not give a sharp elbow. The Pseudo-F index and the average silhouette width are both highest for two clusters. Even so, a silhouette of 0.284 indicates only weak to moderate separation. For three clusters the silhouette drops to about 0.25, at the border of no real structure. Since two of the three criteria favour two clusters as the optimum, and this agrees with the largest jump in the Ward dendrogram, we choose k = 2. Three clusters could reveal a further distinction between groups of players, but they are less well separated.
+
+## 2c. k-means Clustering and Interpretation
+ 
+```{r kmeans, results="hide"}
+k_km <- 2
+set.seed(42)
+km <- kmeans(clust_data, centers = k_km, nstart = 25)
+ 
+km_groups <- km$cluster
+table(km_groups)
+ 
+
+round(km$betweenss / km$totss, 3)
+```
+ 
+```{r kmeans-plots, out.width="60%", fig.width=6, fig.height=4.5}
+fviz_cluster(km, data = clust_data, repel = TRUE,
+             labelsize = 7, main = "k-means clusters")
+ 
+```
+ 
+```{r kmeans-descriptive}
+# HINT: Descriptive statistics table = mean (and sd) of each variable in
+# each cluster, in ORIGINAL units (not z-scores), so it is easy to read.
+# Compare each cluster's mean with the "Overall" column.
+desc_mean <- aggregate(data2[, normal_vars],
+                       by = list(Cluster = km_groups), FUN = mean)
+desc_sd <- aggregate(data2[, normal_vars],
+                     by = list(Cluster = km_groups), FUN = sd)
+ 
+desc_table <- data.frame(
+  Variable = normal_vars,
+  sapply(seq_len(k_km), function(k)
+    paste0(round(unlist(desc_mean[k, normal_vars]), 2), " (",
+           round(unlist(desc_sd[k, normal_vars]), 2), ")")),
+  Overall = paste0(round(colMeans(data2[, normal_vars]), 2), " (",
+                   round(apply(data2[, normal_vars], 2, sd), 2), ")")
+)
+names(desc_table) <- c("Variable", paste("Cluster", seq_len(k_km)), "Overall")
+desc_table$Variable <- as.character(desc_table$Variable)
+desc_table <- rbind(desc_table,
+                    c("n", as.character(as.vector(table(km_groups))),
+                      as.character(nrow(data2))))
+knitr::kable(desc_table, caption = "k-means clusters: mean (sd)")
+```
+ 
+**Cluster 1 - Players with limited playing time (n = 22):** These players are below the overall mean on all four variables. They play considerably fewer minutes (11.0 vs 16.32), record fewer steals (0.33) and draw fewer fouls (1.48). They also have a lower two-point percentage (47.73%) with a large spread (sd 11.9), which suggests that their shooting efficiency varies a lot, possibly because of their few attempts. Examples include Sergio Llull.
+ 
+**Cluster 2 - Regular rotation players (n = 38):** These players are above the overall mean on all variables. They play about 19.4 minutes per game, record more steals (0.63), draw more fouls (2.02) and have a higher two-point percentage (57.88%). Examples include Walter Tavares, Thomas Walkup and Devon Hall.
+
+# 3. Conclusion
+
+We applied four clustering approaches. HCPC on the first three principal components produced four clusters (sizes 21, 18, 19 and 2) with the highest average silhouette width (0.354). HCPC on the MCA dimensions gave three more balanced clusters (22, 14 and 24) with a silhouette of 0.307. Hierarchical clustering with Ward's method and k-means, both using only the four approximately Normal variables, suggested two clusters, and k-means reached a silhouette of 0.284. All silhouette values indicate only weak to moderate separation. Because each was computed in a different space, they should be compared with caution.
+
+The methods differ mainly in the information they use. The PCA-based approach uses all numerical variables while reducing noise, and it yields the most detailed profiles: limited-minute players, rebound-oriented role players, scorers and playmakers, and dominant centers. The MCA approach also uses all variables, but converting them into above- and below-average categories loses information. Even so, it gives balanced and easy-to-interpret groups. Ward and k-means rely on only four variables, so their partition mainly separates players by playing time and involvement, and says little about playing style.
+
+Overall, we would prefer HCPC on PCA, because it uses the most information, achieves the best separation and gives the most interpretable player profiles. Its main drawback is the very small fourth cluster, which should be interpreted with caution. If balanced cluster sizes were more important, the MCA-based clustering would be a reasonable alternative.
+
+# 4. Discriminant Analysis
+
+The aim is to classify players into their playing position (Guard, Forward, Center) from their statistics. As suggested in the assignment, we renamed the variables whose names contain numbers or special characters.
+
+```{r da-rename, results='hide'}
+da_data <- data
+names(da_data)[names(da_data) == "X2P."]  <- "TwoPpct"
+names(da_data)[names(da_data) == "X3P."]  <- "ThreePpct"
+names(da_data)[names(da_data) == "FT."]   <- "FTpct"
+names(da_data)[names(da_data) == "Min 2"] <- "Min2"
+da_data$POSITION <- droplevels(da_data$POSITION)
+```
+
+## 4a. Normality and Homogeneity of Variance
+
+We first select the variables with an approximately normal distribution using the Shapiro–Wilk test (p > 0.05). TR and PIR are not considered as candidates: TR is the exact sum of OR and DR, and PIR is a linear composite of the other statistics. Including them would make the covariance matrices (close to) singular.
+
+```{r da-normality, results='hide'}
+num_vars_da <- names(da_data)[sapply(da_data, is.numeric)]
+candidates  <- setdiff(num_vars_da, c("TR", "PIR"))
+
+shapiro_p <- sapply(da_data[candidates],
+                    function(x) shapiro.test(x)$p.value)
+
+norm_table <- data.frame(
+  Variable = names(shapiro_p),
+  p.value  = round(shapiro_p, 4),
+  Normal   = ifelse(shapiro_p > 0.05, "Yes", "No")
+)
+knitr::kable(norm_table[order(-norm_table$p.value), ],
+             row.names = FALSE,
+             caption = "Shapiro-Wilk normality tests")
+
+norm_vars <- names(shapiro_p)[shapiro_p > 0.05]
+```
+
+The variables retained for the discriminant analysis are: TwoPpct, STL, FC, Min2
+
+```{r da-group-sizes,results='hide'}
+pos_counts <- table(da_data$POSITION)
+knitr::kable(t(as.matrix(pos_counts)), caption = 'Number of players per position')
+```
+
+To test the homogeneity of the variance–covariance matrices across the three positions, we use Box's M test (H0: all group covariance matrices are equal). The test is computed directly from its definition, with the chi-square approximation.
+
+```{r da-boxm, results='hide'}
+box_m_test <- function(X, g) {
+  X <- as.matrix(X)
+  g <- droplevels(as.factor(g))
+  p <- ncol(X); k <- nlevels(g)
+  n <- as.vector(table(g)); N <- sum(n)
+
+  # Group covariance matrices and pooled covariance matrix
+  S_i <- lapply(levels(g), function(l) cov(X[g == l, , drop = FALSE]))
+  S_p <- Reduce(`+`, Map(function(S, ni) (ni - 1) * S, S_i, n)) / (N - k)
+
+  M  <- (N - k) * log(det(S_p)) -
+        sum((n - 1) * sapply(S_i, function(S) log(det(S))))
+  c1 <- (sum(1 / (n - 1)) - 1 / (N - k)) *
+        (2 * p^2 + 3 * p - 1) / (6 * (p + 1) * (k - 1))
+
+  stat <- M * (1 - c1)
+  df   <- p * (p + 1) * (k - 1) / 2
+  list(statistic = stat, df = df,
+       p.value = pchisq(stat, df, lower.tail = FALSE))
+}
+
+boxm <- box_m_test(da_data[, norm_vars], da_data$POSITION)
+
+data.frame(Chi.sq  = round(boxm$statistic, 2),
+           df      = boxm$df,
+           p.value = signif(boxm$p.value, 3))
+
+use_qda <- boxm$p.value < 0.05
+```
+
+Box's M test gives $\chi^2$ = `r round(boxm$statistic, 2)` with `r boxm$df` degrees of freedom (p = `r signif(boxm$p.value, 3)`). `r if (use_qda) "The null hypothesis of equal covariance matrices is therefore rejected at the 5% level: the variability of the selected statistics differs between Guards, Forwards and Centers." else "The null hypothesis of equal covariance matrices is therefore not rejected at the 5% level, so the assumption of homogeneity of variance is reasonable."` Box's M test is known to be sensitive to departures from multivariate normality and to small group sizes, so this result should be interpreted with some caution.
+
+## 4b. Discriminant Analysis Model
+
+```{r da-fit, results='hide'}
+da_formula <- as.formula(paste("POSITION ~", paste(norm_vars, collapse = " + ")))
+
+# Equal priors would also be possible; here priors = group proportions (default)
+if (use_qda) {
+  da_fit <- qda(da_formula, data = da_data)
+  da_cv  <- qda(da_formula, data = da_data, CV = TRUE)
+} else {
+  da_fit <- lda(da_formula, data = da_data)
+  da_cv  <- lda(da_formula, data = da_data, CV = TRUE)
+}
+method_name <- if (use_qda) "Quadratic Discriminant Analysis (QDA)" else "Linear Discriminant Analysis (LDA)"
+da_fit
+```
+
+`r if (use_qda) "Because Box's M test rejected the equality of the covariance matrices, we fit a **Quadratic Discriminant Analysis (QDA)**. QDA estimates a separate covariance matrix for each position, which results in quadratic decision boundaries. LDA would assume a common covariance matrix, which is not supported by the data. QDA requires every group to have more observations than variables, which holds here (see the group sizes above)." else "Because Box's M test did not reject the equality of the covariance matrices, we fit a **Linear Discriminant Analysis (LDA)**. LDA assumes multivariate normality within each group and a common covariance matrix, which gives linear decision boundaries. It also needs fewer parameters than QDA, which is an advantage with only 60 players and a small Center group."` Prior probabilities are set to the observed group proportions.
+
+```{r da-lda-plot, eval = !use_qda}
+# Only shown for LDA: players on the two discriminant functions
+lda_scores <- predict(da_fit)$x
+pos_cols <- c("darkorange", "steelblue", "forestgreen")
+plot(lda_scores[, 1], lda_scores[, 2],
+     col = pos_cols[as.numeric(da_data$POSITION)], pch = 19,
+     xlab = "LD1", ylab = "LD2",
+     main = "LDA - Players on the discriminant functions")
+legend("topright", legend = levels(da_data$POSITION),
+       col = pos_cols, pch = 19, bty = "n")
+```
+
+`r if (!use_qda) paste0("LD1 explains ", round(100 * da_fit$svd[1]^2 / sum(da_fit$svd^2), 1), "% of the between-group variance. The coefficients above show which variables drive the separation between positions; the variables with the largest absolute coefficients on LD1 contribute most to it.")`
+
+## 4c. Classification Table
+
+We report the classification on the training data (resubstitution) and with leave-one-out cross-validation (LOOCV). The resubstitution rate is optimistic because each player is classified by a model that was fitted on that same player. LOOCV classifies each player with a model fitted without them, so it estimates how well the model predicts new players.
+
+```{r da-confusion}
+pred_resub <- predict(da_fit, da_data)$class
+pred_cv    <- da_cv$class
+
+tab_resub <- table(Real = da_data$POSITION, Predicted = pred_resub)
+tab_cv    <- table(Real = da_data$POSITION, Predicted = pred_cv)
+
+knitr::kable(tab_resub, caption = "Real vs. predicted position (resubstitution)")
+knitr::kable(tab_cv,    caption = "Real vs. predicted position (leave-one-out CV)")
+
+# Correct classification rate per position and overall
+rate_resub <- diag(prop.table(tab_resub, 1))
+rate_cv    <- diag(prop.table(tab_cv, 1))
+acc_resub  <- sum(diag(tab_resub)) / sum(tab_resub)
+acc_cv     <- sum(diag(tab_cv)) / sum(tab_cv)
+
+knitr::kable(
+  data.frame(Position = c(names(rate_resub), "Overall"),
+             Resubstitution = round(100 * c(rate_resub, acc_resub), 1),
+             LOOCV = round(100 * c(rate_cv, acc_cv), 1)),
+  row.names = FALSE,
+  caption = "Correct classification rates (%)"
+)
+
+best_pos  <- names(which.max(rate_cv))
+worst_pos <- names(which.min(rate_cv))
+```
+
+The `r method_name` correctly classifies `r round(100 * acc_resub, 1)`% of the players on the training data and `r round(100 * acc_cv, 1)`% under leave-one-out cross-validation. `r if (acc_cv < acc_resub) "The drop from resubstitution to LOOCV shows that the training rate is somewhat optimistic." else ""` Using the LOOCV results, **`r best_pos`s** are classified best (`r round(100 * max(rate_cv), 1)`%), while **`r worst_pos`s** are classified worst (`r round(100 * min(rate_cv), 1)`%).
+
+Most misclassified Forwards are predicted as Guards or Centers with an equal amount. This is expected, because Forwards play a hybrid role between perimeter and inside players, while Guards (assists, three-point shooting) and Centers (rebounds, blocks) have more distinctive profiles, as already seen in the PCA and MCA of HW1.
+
+## 4d. Press's Q Statistic
+
+To test whether the classification is better than chance, we use Press's Q statistic. Under H0 (classification by chance), Q follows a $\chi^2$ distribution with 1 degree of freedom (critical value 3.84 at $\alpha$ = 0.05).
+
+```{r da-pressq}
+press_q <- function(tab) {
+  N <- sum(tab); n <- sum(diag(tab)); K <- nrow(tab)
+  Q <- (N - n * K)^2 / (N * (K - 1))
+  c(N = N, Correct = n, K = K, Q = round(Q, 2),
+    p.value = signif(pchisq(Q, df = 1, lower.tail = FALSE), 3))
+}
+
+q_resub <- press_q(tab_resub)
+q_cv    <- press_q(tab_cv)
+
+knitr::kable(rbind(Resubstitution = q_resub, LOOCV = q_cv),
+             caption = "Press's Q statistic")
+
+crit <- qchisq(0.95, df = 1)
+```
+
+For the cross-validated classification, Q = `r q_cv["Q"]` (p = `r q_cv["p.value"]`). `r if (q_cv["Q"] > crit) paste0("Since Q exceeds the critical value of ", round(crit, 2), ", we reject the null hypothesis: the discriminant model classifies players into their positions significantly better than chance.") else paste0("Since Q does not exceed the critical value of ", round(crit, 2), ", we cannot reject the null hypothesis: the classification is not significantly better than chance.")` With three positions, random assignment would classify only about 33% of players correctly, compared with `r round(100 * acc_cv, 1)`% achieved by the model.
 
 # Use of AI
 

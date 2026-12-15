@@ -1,0 +1,638 @@
+---
+title: "Multivariate Analysis of the Cleveland Heart Disease Dataset"
+subtitle: "Methods and Results"
+output:
+  pdf_document:
+    number_sections: true
+    toc: false
+    latex_engine: xelatex
+    fig_caption: true
+geometry: margin=2.2cm
+fontsize: 11pt
+header-includes:
+  - \usepackage{float}
+  - \usepackage{booktabs}
+  - \floatplacement{figure}{H}
+  - \floatplacement{table}{H}
+  - \usepackage{array}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      results = "hide", fig.align = "center",
+                      out.width = "85%", fig.pos = "H")
+
+library(FactoMineR)  # PCA(), MCA(), dimdesc(), catdes()
+library(psych)       # cortest.bartlett(), KMO()
+library(cluster)     # daisy(), silhouette()
+library(MASS)        # boxcox(), isoMDS(), sammon(), lda(), qda()
+library(biotools)    # boxM()
+library(DescTools)   # HotellingsT2Test()
+library(klaR)        # stepclass(), partimat()
+library(e1071)       # naiveBayes()
+
+# Helpers for the text and tables
+fmt_p <- function(p) ifelse(p < 0.001, "< 0.001", paste("=", signif(p, 2)))
+kbl   <- function(x, ...) knitr::kable(x, format = "latex", booktabs = TRUE, linesep = "", ...)
+fmt_pt <- function(p) ifelse(p < 0.001, "< 0.001", formatC(signif(p, 2), format = "g"))
+r1    <- function(x) format(round(x, 1), nsmall = 1)
+r2_dim <- function(y, x) summary(lm(y ~ x))$r.squared
+
+var_labels <- c(age = "age", rest_bp = "resting blood pressure",
+                cholesterol = "cholesterol", max_hr = "maximum heart rate",
+                st_depression = "ST depression", vessels = "number of vessels",
+                sex = "sex", chest_pain = "chest pain type",
+                fasting_bs = "fasting blood sugar", rest_ecg = "resting ECG",
+                exercise_angina = "exercise-induced angina", st_slope = "ST slope",
+                thal = "thallium test", heart_disease = "heart disease")
+lab <- function(v) {
+  v <- var_labels[v]
+  if (length(v) <= 1) return(unname(v))
+  paste0(paste(v[-length(v)], collapse = ", "), " and ", v[length(v)])
+}
+```
+
+
+# Data Preparation {#data}
+
+In our analysis, we use the Cleveland Heart Disease dataset from UCI Machine Learning Repository, imported and preprocessed. We renamed and coded categorical variables were converted into labelled factors. The dataset contains five continuous clinical measurements (age, resting blood pressure, cholesterol, maximum heart rate and ST depression), the number of major vessels coloured by fluoroscopy (a count from 0 to 3), seven categorical variables (sex, chest pain type, fasting blood sugar, resting ECG, exercise-induced angina, ST slope and thallium test) and the diagnosis, which has five levels: no heart disease (None) and four severity levels.
+
+```{r data}
+heart_raw <- read.csv("../data/heart_disease_preprocessed.csv",
+                      na.strings = c("", "NA", "?"))
+heart_raw$patient_id <- seq_len(nrow(heart_raw))   # row number in the raw file
+
+# Missing values and diagnosis of the incomplete patients
+miss <- !complete.cases(heart_raw)
+n_miss      <- sum(miss)
+n_miss_none <- sum(heart_raw$heart_disease[miss] == "None")
+
+heart <- na.omit(heart_raw)
+num_vars         <- c("age", "rest_bp", "cholesterol", "max_hr", "st_depression")
+categorical_vars <- c("sex", "chest_pain", "fasting_bs", "rest_ecg",
+                      "exercise_angina", "st_slope", "thal")
+
+# Restore the factor levels of 02_preprocessing.R (read.csv sorts them alphabetically)
+factor_levels <- list(
+  sex             = c("Female", "Male"),
+  chest_pain      = c("Typical", "Atypical", "Non-anginal", "Asymptomatic"),
+  fasting_bs      = c("<=120", ">120"),
+  rest_ecg        = c("Normal", "ST-T abnormality", "LV hypertrophy"),
+  exercise_angina = c("No", "Yes"),
+  st_slope        = c("Upsloping", "Flat", "Downsloping"),
+  thal            = c("Normal", "Fixed defect", "Reversible defect"),
+  heart_disease   = c("None", "Level 1", "Level 2", "Level 3", "Level 4")
+)
+for (v in names(factor_levels)) heart[[v]] <- factor(heart[[v]], levels = factor_levels[[v]])
+
+# Binary diagnosis for the two-group analyses
+heart$hd_binary <- factor(ifelse(heart$heart_disease == "None", "No disease", "Disease"),
+                          levels = c("No disease", "Disease"))
+# Outlier detection on the complete cases
+heart_all <- heart
+n_all <- nrow(heart_all)
+
+# Univariate outliers: IQR rule (as in the boxplots)
+iqr_flag <- sapply(num_vars, function(v) {
+  q <- quantile(heart_all[[v]], c(0.25, 0.75)); i <- diff(q)
+  heart_all[[v]] < q[1] - 1.5 * i | heart_all[[v]] > q[2] + 1.5 * i
+})
+out_iqr <- rowSums(iqr_flag) > 0
+n_iqr <- sum(out_iqr)
+n_iqr_var <- colSums(iqr_flag)
+
+# Multivariate outliers: squared Mahalanobis distance vs. chi-square(5) 97.5% quantile
+md <- mahalanobis(heart_all[, num_vars], colMeans(heart_all[, num_vars]), cov(heart_all[, num_vars]))
+out_md <- md > qchisq(0.975, df = length(num_vars))
+
+# Analysis dataset: complete cases without the IQR outliers
+heart <- heart_all[!out_iqr, ]
+n <- nrow(heart)
+hd_tab <- table(heart$heart_disease)
+pct_hd_removed <- 100 * mean(heart_all$heart_disease[out_iqr] != "None")
+```
+
+`r n_miss` patients (`r r1(100 * n_miss / nrow(heart_raw))`%) have missing values in the number of vessels or the thallium test. Because they are few and their diagnoses are mixed (`r n_miss_none` without and `r n_miss - n_miss_none` with heart disease), we removed them instead of imputing, leaving `r n_all` complete patients.
+
+```{r boxplots, fig.width=11, fig.height=2.6, out.width="100%", fig.cap="Distribution of the continuous variables for the complete patients before removing outliers. Points mark values outside 1.5 IQR."}
+par(mfrow = c(1, 5), mar = c(2, 3, 2, 1))
+for (v in num_vars) boxplot(heart_all[[v]], main = v, col = "grey85")
+```
+
+We identified outliers on the five continuous variables with the IQR rule (values more than 1.5 times the interquartile range beyond the quartiles, Figure 1). It flags `r n_iqr` patients (`r r1(100 * n_iqr / n_all)`%) with at least one outlying value, mainly in `r lab(names(sort(n_iqr_var, decreasing = TRUE))[1:3])`. As a multivariate check, the squared Mahalanobis distance compared with the 97.5% quantile of the $\chi^2_5$ distribution flags `r sum(out_md)` patients, `r sum(out_iqr & out_md)` of which are also IQR outliers, so most extreme patients are extreme in at least one single variable. Extreme values inflate variances and shift means, which affects PCA, the mean-based dichotomisation in MCA, k-means and the parametric tests, so we removed the `r n_iqr` IQR outliers. It is important to note that `r r1(pct_hd_removed)`% of them have heart disease (compared with `r r1(100 * mean(heart_all$hd_binary == "Disease"))`% of all patients), so the removal slightly reduces the proportion of diseased patients. 
+
+```{r summary-table, results="asis"}
+sum_tab <- t(sapply(c(num_vars, "vessels"), function(v) {
+  x <- heart[[v]]
+  c(Mean = mean(x), SD = sd(x), Median = median(x), Min = min(x), Max = max(x),
+    `% zero` = 100 * mean(x == 0))
+}))
+rownames(sum_tab) <- c("Age (years)", "Resting blood pressure (mmHg)",
+                       "Cholesterol (mg/dl)", "Maximum heart rate (bpm)",
+                       "ST depression (mm)", "Number of vessels")
+kbl(round(sum_tab, 1), caption = "Summary of the numerical variables after removing outliers.")
+```
+
+In all our analyses, we use the same `r n` patients: `r hd_tab["None"]` without heart disease and `r n - hd_tab["None"]` with heart disease (Level 1: `r hd_tab["Level 1"]`, Level 2: `r hd_tab["Level 2"]`, Level 3: `r hd_tab["Level 3"]`, Level 4: `r hd_tab["Level 4"]`). They are measured on very different scales, so we standardised them wherever distances or variances are compared. ST depression remains strongly right-skewed: `r round(sum_tab["ST depression (mm)", "% zero"])`% of the patients have a value of 0. In all dimension reduction and clustering methods, we kept the diagnosis out of the construction of the dimensions or groups and only projected or compared afterwards, to check whether the structure found in the clinical variables is related to heart disease.
+
+
+
+# Principal Component Analysis {#pca}
+
+We applied PCA to the five standardised continuous variables. We projected the number of vessels, a diagnostic count with only four values, as a supplementary quantitative variable, and the categorical variables and the diagnosis as supplementary qualitative variables.
+
+```{r pca}
+pca_data <- heart[, c(num_vars, "vessels", categorical_vars, "heart_disease")]
+res.pca <- PCA(pca_data, scale.unit = TRUE, quanti.sup = 6,
+               quali.sup = 7:ncol(pca_data), ncp = 5, graph = FALSE)
+eig_pca <- res.pca$eig
+
+# Factorability
+R <- cor(heart[, num_vars])
+bart <- cortest.bartlett(R, n = n)
+kmo  <- KMO(R)$MSA
+
+# Association of each component with the diagnosis
+pca_r2_hd <- sapply(1:3, function(k) r2_dim(res.pca$ind$coord[, k], heart$heart_disease))
+```
+
+Only two correlations exceed 0.30 in absolute value: age with maximum heart rate (`r round(R["age", "max_hr"], 2)`) and maximum heart rate with ST depression (`r round(R["max_hr", "st_depression"], 2)`). Bartlett's test of sphericity rejects that the variables are uncorrelated ($\chi^2 = `r r1(bart$chisq)`$, df = `r bart$df`, $p `r fmt_p(bart$p.value)`$), but the KMO measure (`r round(kmo, 2)`) is below the recommended value of 0.6. The data are therefore only moderately suited for dimension reduction. For this reason, we did not apply factor analysis, which models the correlations through common latent factors, and used PCA for exploratory purposes.
+
+```{r pca-eig, results="asis"}
+eig_tab <- eig_pca
+colnames(eig_tab) <- c("Eigenvalue", "% of variance", "Cumulative %")
+rownames(eig_tab) <- paste0("PC", 1:5)
+kbl(round(eig_tab, 2), caption = "Eigenvalues of the PCA.")
+```
+
+Kaiser's criterion and the scree plot suggest two components (eigenvalues `r round(eig_pca[1, 1], 2)` and `r round(eig_pca[2, 1], 2)`), but these explain only `r round(eig_pca[2, 3], 2)`% of the variance (Table 2). Reaching 80% would require four of the five components, which reflects the weak correlations. We retain three components (`r round(eig_pca[3, 3], 2)`%): although the third eigenvalue (`r round(eig_pca[3, 1], 2)`) is slightly below 1, it represents resting blood pressure, which is poorly captured in the first plane (cos² = `r round(sum(res.pca$var$cos2["rest_bp", 1:2]), 2)`, compared with `r round(sum(res.pca$var$cos2["rest_bp", 1:3]), 2)` in three dimensions).
+
+```{r pca-plots, fig.show="hold", out.width="49%", fig.width=5.5, fig.height=5, fig.cap="PCA: variables (left) and individuals coloured by diagnosis (right) in the first plane."}
+plot(res.pca, choix = "var", axes = c(1, 2), title = "Variables (Dim 1 vs. Dim 2)")
+plot(res.pca, choix = "ind", axes = c(1, 2), habillage = which(names(pca_data) == "heart_disease"),
+     label = "none", invisible = "quali", title = "Individuals by diagnosis")
+```
+
+**Dim 1 (`r round(eig_pca[1, 2], 2)`%) – Age-related cardiac risk.** Age, ST depression and resting blood pressure correlate positively with Dim 1 and maximum heart rate negatively. Patients with high scores are older, reach a lower maximum heart rate during exercise and show more ST depression, i.e. reduced exercise capacity and signs of ischaemia. The supplementary number of vessels also correlates with Dim 1 (`r round(res.pca$quanti.sup$cor["vessels", 1], 2)`), which supports reading it as a cardiac risk axis.
+
+**Dim 2 (`r round(eig_pca[2, 2], 2)`%) – Risk factors without functional impairment.** Cholesterol correlates most strongly with Dim 2, together with maximum heart rate and resting blood pressure, while ST depression correlates negatively. High scores describe patients with classic risk factors who still perform well in the exercise test.
+
+**Dim 3 (`r round(eig_pca[3, 2], 2)`%) – Blood pressure vs. cholesterol.** Dim 3 is dominated by resting blood pressure (contribution `r r1(res.pca$var$contrib["rest_bp", 3])`%) and cholesterol (`r r1(res.pca$var$contrib["cholesterol", 3])`%), which load in opposite directions. It separates patients in whom these two risk factors diverge.
+
+Patients without heart disease lie mainly on the negative side of Dim 1 and patients with heart disease on the positive side, with `r names(which.max(res.pca$quali.sup$coord[levels(heart$heart_disease), 1]))` lying furthest to the right (Figure 2). The diagnosis is the supplementary variable most strongly associated with Dim 1 (R² = `r round(pca_r2_hd[1], 3)`), while it is only weakly related to Dim 2 (R² = `r round(pca_r2_hd[2], 3)`) and Dim 3 (R² = `r round(pca_r2_hd[3], 3)`). The groups overlap considerably, so Dim 1 separates them on average rather than individually. Cardiac risk in this sample is therefore not one scale: the diagnosis follows the functional, age-related axis, while cholesterol and blood pressure form separate dimensions that are largely unrelated to it.
+
+
+# Multiple Correspondence Analysis {#mca}
+
+MCA analyses all 13 clinical variables as categorical variables. We seperated the five continuous variables at their mean ("Above average"/"Below average") and we treated the number of vessels as a four-level factor. The diagnosis is a supplementary variable.
+
+```{r mca}
+mca_dichotomise <- function(d) {
+  d <- d[, c(num_vars, "vessels", categorical_vars, "heart_disease")]
+  for (v in num_vars) d[[v]] <- ifelse(d[[v]] > mean(d[[v]]), "Above average", "Below average")
+  d[] <- lapply(d, as.factor)
+  d$heart_disease <- factor(d$heart_disease, levels = factor_levels$heart_disease)
+  d
+}
+heart_mca <- mca_dichotomise(heart)
+hd_col <- which(names(heart_mca) == "heart_disease")
+
+indicator <- tab.disjonctif(heart_mca[, -hd_col])
+res.mca <- MCA(heart_mca, quali.sup = hd_col, ncp = 5, graph = FALSE)
+res.mca.burt <- MCA(heart_mca, quali.sup = hd_col, ncp = 5, method = "Burt", graph = FALSE)
+
+eig_mca <- res.mca$eig
+n_above_avg <- sum(eig_mca[, 1] > 1 / 13)
+
+mca_eta2 <- rbind(res.mca$var$eta2[, 1:3], res.mca$quali.sup$eta2[, 1:3, drop = FALSE])
+mca_r2_hd <- res.mca$quali.sup$eta2[1, 1]
+top_mca <- function(k, m = 3) {
+  e <- res.mca$var$eta2[, k]
+  names(sort(e, decreasing = TRUE))[1:m]
+}
+```
+
+The indicator matrix has `r nrow(indicator)` rows and `r ncol(indicator)` columns (categories). The first three dimensions explain `r round(eig_mca[3, 3], 2)`% of the total inertia. `r n_above_avg` dimensions have an eigenvalue above the average $1/13 = 0.077$, which reflects the low inertia per dimension typical of MCA. We interpret the first three dimensions. Using the Burt matrix instead of the indicator matrix gives eigenvalues that are the squares of the indicator eigenvalues and the same dimensions, so only the scaling differs.
+
+```{r mca-eta, results="asis"}
+eta_tab <- mca_eta2[order(-mca_eta2[, 1]), ]
+rownames(eta_tab) <- var_labels[rownames(eta_tab)]
+colnames(eta_tab) <- c("Dim 1", "Dim 2", "Dim 3")
+kbl(round(eta_tab, 3),
+    caption = "Squared correlation ratio of the variables with the first three MCA dimensions (heart disease is supplementary).")
+```
+
+```{r mca-plots, fig.show="hold", out.width="49%", fig.width=6, fig.height=5, fig.cap="MCA: active categories (left) and individuals coloured by diagnosis (right)."}
+plot.MCA(res.mca, invisible = c("ind", "quali.sup"), axes = c(1, 2), cex = 0.7,
+         title = "Active categories")
+plot.MCA(res.mca, choix = "ind", habillage = hd_col, label = "none", axes = c(1, 2),
+         title = "Individuals by diagnosis")
+```
+
+**Dim 1 – Clinical heart disease profile.** Dim 1 is mainly associated with `r lab(top_mca(1, 4))` (Table 3). It opposes patients with asymptomatic chest pain, exercise-induced angina, a flat ST slope, a reversible thallium defect and a below-average maximum heart rate to patients with the opposite profile. **Dim 2** is mainly associated with `r lab(top_mca(2))`, and **Dim 3** with `r lab(top_mca(3))` (R² with the diagnosis `r round(res.mca$quali.sup$eta2[1, 2], 3)` and `r round(res.mca$quali.sup$eta2[1, 3], 3)`).
+
+Patients without heart disease lie mainly on the negative side of Dim 1 (Figure 3), and the diagnosis is strongly associated with this dimension (R² = `r round(mca_r2_hd, 3)`), although the severity levels overlap. The association is much stronger than for the first principal component (R² = `r round(pca_r2_hd[1], 3)`, Section \ref{pca}), because the exercise test and the categorical clinical findings, which were only supplementary in the PCA, now contribute to the dimensions.
+
+
+# Multidimensional Scaling {#mds}
+
+MDS represents the patients in a low-dimensional map based on a distance matrix and can therefore use the numerical and categorical variables in their original form. We use the Gower distance (`daisy()`), which scales every numerical variable by its range and gives a distance of 0 or 1 for each categorical variable, so that all 13 variables have the same weight. Classical (metric) MDS is applied with `cmdscale()`, and non-metric MDS (Kruskal, `isoMDS()`) and Sammon mapping are used as checks.
+
+```{r mds}
+mds_vars <- c(num_vars, "vessels", categorical_vars)
+d_gower <- daisy(heart[, mds_vars], metric = "gower")
+
+mds <- cmdscale(d_gower, k = 5, eig = TRUE)
+eig_mds <- mds$eig
+n_neg <- sum(eig_mds < -1e-10)
+gof2  <- sum(eig_mds[1:2]) / sum(eig_mds[eig_mds > 0]) * 100
+r2_fit <- cor(as.vector(d_gower), as.vector(dist(mds$points[, 1:2])))^2
+coords <- mds$points[, 1:2]
+
+# Interpretation: R2 between dimensions and variables
+mds_r2 <- t(sapply(c(mds_vars, "heart_disease"), function(v)
+  c(`Dim 1` = r2_dim(coords[, 1], heart[[v]]), `Dim 2` = r2_dim(coords[, 2], heart[[v]]))))
+
+# Non-metric MDS (zero distances replaced) and Sammon mapping
+d_nm <- d_gower
+if (any(as.vector(d_nm) == 0)) d_nm[d_nm == 0] <- 1e-6
+stress <- sapply(1:5, function(k) isoMDS(d_nm, k = k, trace = FALSE)$stress)
+nmds <- isoMDS(d_nm, k = 2, trace = FALSE)
+sam  <- sammon(d_nm, k = 2, trace = FALSE)
+cor_nm  <- abs(diag(cor(nmds$points, coords)))
+cor_sam <- abs(diag(cor(sam$points, coords)))
+
+# Check: classical MDS on Euclidean distances of standardised variables = PCA
+mds_eucl <- cmdscale(dist(scale(heart[, num_vars])), k = 2)
+cor_eucl <- abs(diag(cor(mds_eucl, res.pca$ind$coord[, 1:2])))
+```
+
+The Gower distance is not Euclidean, so `cmdscale()` returns `r n_neg` negative eigenvalues. The first two dimensions explain `r r1(gof2)`% of the sum of the positive eigenvalues, and the squared correlation between the observed distances and the distances in the two-dimensional map is `r round(r2_fit, 2)`. Non-metric MDS confirms the weak fit: the stress of the two-dimensional solution is `r r1(nmds$stress)`%, which is poor by Kruskal's guidelines (> 20%), and a fair fit (< 20%) requires `r which(stress < 20)[1]` dimensions (stress for 1 to 5 dimensions: `r paste(r1(stress), collapse = ", ")`%). As in the PCA and MCA, the data therefore have no strong low-dimensional structure. The non-metric and Sammon configurations are almost identical to the classical one (correlations of the dimensions of at least `r round(min(c(cor_nm, cor_sam)), 2)`), and classical MDS on the Euclidean distance of the standardised continuous variables reproduces the PCA scores exactly (correlations `r paste(round(cor_eucl, 3), collapse = " and ")`), which confirms the relation between the two methods.
+
+```{r mds-table, results="asis"}
+mds_top <- mds_r2[order(-mds_r2[, 1]), ]
+mds_top <- mds_top[unique(c(rownames(mds_top)[1:7], "rest_ecg", "sex", "heart_disease")), ]
+rownames(mds_top) <- var_labels[rownames(mds_top)]
+kbl(round(mds_top, 3), caption = "R$^2$ between the classical MDS dimensions and the most associated variables (heart disease was not used to build the distances).")
+```
+
+```{r mds-plots, fig.width=11, fig.height=4.6, out.width="100%", fig.cap="Classical MDS map coloured by diagnosis (left) and Shepard diagram of the two-dimensional non-metric solution (right)."}
+cols5 <- c("steelblue", "gold", "orange", "red", "darkred")
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+plot(coords, col = cols5[heart$heart_disease], pch = 19, cex = 0.7,
+     xlab = "Dimension 1", ylab = "Dimension 2", main = "Classical MDS (Gower)")
+abline(h = 0, v = 0, lty = 2, col = "grey")
+legend("topright", legend = levels(heart$heart_disease), col = cols5, pch = 19,
+       cex = 0.75, bg = "white")
+sh <- Shepard(d_nm, nmds$points)
+plot(sh, pch = ".", col = rgb(0, 0, 1, 0.3), xlab = "Observed Gower distance",
+     ylab = "Configuration distance", main = "Shepard diagram")
+lines(sh$x, sh$yf, type = "S", col = "red")
+```
+
+**Dim 1 – Clinical heart disease profile.** Dim 1 is associated with the same exercise test and clinical findings as the first MCA dimension (Table 4) and strongly with the diagnosis (R² = `r round(mds_r2["heart_disease", 1], 3)`), similar to the MCA (`r round(mca_r2_hd, 3)`) and much stronger than the PCA (`r round(pca_r2_hd[1], 3)`). **Dim 2 – Resting ECG and sex.** Dim 2 is driven by resting ECG (R² = `r round(mds_r2["rest_ecg", 2], 3)`) and sex (R² = `r round(mds_r2["sex", 2], 3)`) and is unrelated to the diagnosis. Because each categorical mismatch adds a full unit to the Gower distance, these binary variables split the patients into visible bands. In the map (Figure 4), patients without heart disease lie mainly on the left, but the groups overlap and the severity levels are hardly separated. The Shepard diagram shows a wide scatter around the monotone fit, i.e. many distances are poorly represented.
+
+
+# Sensitivity to Outliers {#outliers}
+
+To check whether the decision to remove the `r n_iqr` IQR outliers (Section \ref{data}) affects the dimension reduction results, we repeated PCA, MCA and MDS on all `r n_all` complete patients with identical settings (for the MCA, the means used for seperation are recomputed).
+
+```{r outliers}
+run_all <- function(d) {
+  p  <- PCA(d[, c(num_vars, "vessels", categorical_vars, "heart_disease")], scale.unit = TRUE,
+            quanti.sup = 6, quali.sup = 7:14, ncp = 5, graph = FALSE)
+  md <- mca_dichotomise(d)
+  m  <- MCA(md, quali.sup = which(names(md) == "heart_disease"), ncp = 5, graph = FALSE)
+  dg <- daisy(d[, mds_vars], metric = "gower")
+  cm <- cmdscale(dg, k = 2, eig = TRUE)
+  dn <- dg; if (any(as.vector(dn) == 0)) dn[dn == 0] <- 1e-6
+  c(`Number of patients`             = nrow(d),
+    `PCA: \\% variance PC1-PC3`        = p$eig[3, 3],
+    `PCA: KMO`                       = KMO(cor(d[, num_vars]))$MSA,
+    `PCA: R$^2$ diagnosis (Dim 1)`      = r2_dim(p$ind$coord[, 1], d$heart_disease),
+    `MCA: \\% inertia Dim 1-3`         = m$eig[3, 3],
+    `MCA: R$^2$ diagnosis (Dim 1)`      = r2_dim(m$ind$coord[, 1], d$heart_disease),
+    `MDS: GOF Dim 1-2 (\\%)`           = sum(cm$eig[1:2]) / sum(cm$eig[cm$eig > 0]) * 100,
+    `MDS: non-metric stress 2D (\\%)`  = isoMDS(dn, k = 2, trace = FALSE)$stress,
+    `MDS: R$^2$ diagnosis (Dim 1)`      = r2_dim(cm$points[, 1], d$heart_disease))
+}
+sens_tab <- cbind(`Without outliers (used)` = run_all(heart), `All patients` = run_all(heart_all))
+sens_tab <- cbind(sens_tab, Difference = sens_tab[, 2] - sens_tab[, 1])
+max_pct <- max(abs(sens_tab[c(2, 5, 7, 8), "Difference"]))   # rows in percent
+max_r2  <- max(abs(sens_tab[c(4, 6, 9), "Difference"]))
+```
+
+```{r outliers-table, results="asis"}
+sens_fmt <- formatC(sens_tab, format = "f", digits = 3)
+sens_fmt[1, ] <- formatC(sens_tab[1, ], format = "d")
+kbl(sens_fmt, escape = FALSE, align = "r", caption = "Main results of PCA, MCA and MDS without the IQR outliers (used in this report) and with all complete patients.")
+```
+
+Including the outliers has almost no effect (Table 5): explained variance, inertia, goodness of fit and stress change by at most `r round(max_pct, 2)` percentage points, the association of the first dimension with the diagnosis by at most `r round(max_r2, 3)` in R², and the interpretation of the dimensions does not change. The KMO stays below 0.6 in both cases, so the weak correlations are a property of the data and not caused by extreme values. The methods limit the influence of single extreme values by construction: PCA standardises the variables, MCA reduces them to above/below average, and the Gower distance caps the contribution of each variable at 1. We can say that our conclusions therefore do not depend on the removal of the outliers.
+
+
+# Cluster Analysis {#cluster}
+
+We clustered patients on the six standardised numerical variables (the five continuous variables and the number of vessels) with the Euclidean distance; the categorical variables and the diagnosis are kept for interpretation. We first compared hierarchical clustering with single, complete, average and Ward linkage, and then chose the number of clusters for k-means with the elbow method, the pseudo-F index and the average silhouette width ($k = 2, \dots, 10$).
+
+```{r cluster}
+cluster_vars <- c(num_vars, "vessels")
+heart_scaled <- scale(heart[, cluster_vars])
+d_eucl <- dist(heart_scaled)
+fit_ward <- hclust(d_eucl, method = "ward.D2")
+
+# Extreme standardised values
+max_abs_z <- apply(abs(heart_scaled), 1, max)
+z_top <- which.max(max_abs_z)
+
+set.seed(42)
+k_range <- 2:10
+indices <- t(sapply(k_range, function(k) {
+  km <- kmeans(heart_scaled, centers = k, nstart = 25)
+  c(twss = km$tot.withinss,
+    pseudoF = (km$betweenss * (n - k)) / (km$tot.withinss * (k - 1)),
+    sil = mean(silhouette(km$cluster, d_eucl)[, "sil_width"]))
+}))
+
+# Final k-means model (same seed as in the cluster analysis)
+set.seed(42)
+k2 <- kmeans(heart_scaled, centers = 2, nstart = 25)
+# Label the clusters so that Cluster 1 is the older (high-risk) cluster
+cl <- k2$cluster
+if (mean(heart$age[cl == 1]) < mean(heart$age[cl == 2])) cl <- 3 - cl
+heart$cluster <- factor(cl)
+cl_size <- table(heart$cluster)
+sil2 <- mean(silhouette(k2$cluster, d_eucl)[, "sil_width"])
+bss  <- k2$betweenss / k2$totss
+hd_by_cluster <- 100 * prop.table(table(heart$cluster, heart$hd_binary), 1)[, "Disease"]
+```
+
+```{r cluster-plots, fig.width=12, fig.height=3, out.width="100%", fig.cap="Ward dendrogram and the three criteria for the number of clusters in k-means."}
+par(mfrow = c(1, 4), mar = c(4, 4, 2, 1))
+plot(fit_ward, labels = FALSE, main = "Ward linkage", xlab = "", sub = "")
+plot(k_range, indices[, "twss"], type = "b", pch = 19, xlab = "k", ylab = "TWSS", main = "Elbow")
+plot(k_range, indices[, "pseudoF"], type = "b", pch = 19, xlab = "k", ylab = "Pseudo-F", main = "Pseudo-F")
+plot(k_range, indices[, "sil"], type = "b", pch = 19, xlab = "k", ylab = "Average silhouette", main = "Silhouette")
+```
+
+Single linkage shows a strong chaining effect, while Ward's method gives the clearest and most balanced structure (Figure 5). The largest standardised value is patient `r heart$patient_id[z_top]` (`r round(max_abs_z[z_top], 2)` SD, `r var_labels[cluster_vars[which.max(abs(heart_scaled[z_top, ]))]]`), and after the removal of the outliers no isolated individuals appear in the dendrogram. The elbow plot has no clear elbow, while the pseudo-F index and the silhouette width are maximal at $k = `r k_range[which.max(indices[, "pseudoF"])]`$ and $k = `r k_range[which.max(indices[, "sil"])]`$. The final k-means solution with two clusters has `r cl_size[1]` and `r cl_size[2]` patients; the clusters explain `r r1(100 * bss)`% of the total variance and the average silhouette width is `r round(sil2, 2)`, which indicates weakly separated clusters.
+
+Although we did not use the diagnosis, it differs strongly between the clusters: `r r1(hd_by_cluster[1])`% of the patients in Cluster 1 have heart disease, compared with `r r1(hd_by_cluster[2])`% in Cluster 2.
+
+
+# Profiling {#profiling}
+
+We profiled the clusters with `catdes()`: we compared numerical variables between clusters with ANOVA ($\eta^2$) and v-tests of the cluster mean against the overall mean, categorical variables with chi-square tests and v-tests of the category frequencies ($|v| > 2$ corresponds to $p < 0.05$).
+
+```{r profiling}
+prof_data <- heart[, c("cluster", cluster_vars, categorical_vars, "heart_disease")]
+res_prof <- catdes(prof_data, num.var = 1, proba = 0.05)
+
+q1 <- res_prof$quanti[["1"]]; q2 <- res_prof$quanti[["2"]]
+prof_num <- data.frame(
+  `Cluster 1` = q1[cluster_vars, "Mean in category"],
+  `Cluster 2` = q2[cluster_vars, "Mean in category"],
+  Overall     = q1[cluster_vars, "Overall mean"],
+  `v-test (Cluster 1)` = q1[cluster_vars, "v.test"],
+  `$\\eta^2$` = res_prof$quanti.var[cluster_vars, "Eta2"],
+  check.names = FALSE, row.names = var_labels[cluster_vars])
+
+top_cat <- function(k, m = 6) {
+  x <- res_prof$category[[as.character(k)]]
+  x <- x[x[, "v.test"] > 0, , drop = FALSE]
+  x <- x[order(-x[, "v.test"]), , drop = FALSE][seq_len(min(m, nrow(x))), , drop = FALSE]
+  vv <- sub("=.*", "", rownames(x)); lv <- sub(".*=", "", rownames(x))
+  data.frame(Cluster = k, Category = paste0(var_labels[vv], ": ", lv),
+             `% in cluster` = x[, "Mod/Cla"], `% overall` = x[, "Global"],
+             `v-test` = x[, "v.test"], check.names = FALSE)
+}
+prof_cat <- rbind(top_cat(1), top_cat(2))
+not_assoc <- setdiff(c(categorical_vars, "heart_disease"), rownames(res_prof$test.chi2))
+lvl1_assoc <- any(grepl("Level 1", unlist(lapply(res_prof$category, rownames))))
+pct_none_c2 <- res_prof$category[["2"]]["heart_disease=None", "Mod/Cla"]
+```
+
+```{r profiling-tables, results="asis"}
+kbl(round(prof_num, 2), escape = FALSE, row.names = TRUE,
+    caption = "Profiling of the clusters: numerical variables.")
+```
+
+```{r profiling-categories, results="asis"}
+kbl(within(prof_cat, {`% in cluster` <- round(`% in cluster`, 1); `% overall` <- round(`% overall`, 1); `v-test` <- round(`v-test`, 2)}),
+    row.names = FALSE, caption = "Profiling of the clusters: most over-represented categories.")
+```
+
+All six numerical variables differ between the clusters (Table 6). The partition explains most of the variance of age and maximum heart rate, followed by the number of vessels and ST depression, while resting blood pressure and cholesterol contribute little. All categorical variables except `r if (length(not_assoc) > 0) lab(not_assoc) else "none"` are significantly associated with the clusters, and the diagnosis is the most strongly associated one (Table 7).
+
+**Cluster 1 – "high-risk profile" (n = `r cl_size[1]`)**: older patients with a lower maximum heart rate, more affected vessels, more ST depression and slightly higher blood pressure and cholesterol, who more often have a flat ST slope, exercise-induced angina, asymptomatic chest pain and a reversible thallium defect. Most patients with moderate to severe heart disease (Levels 2–4) belong to this cluster. **Cluster 2 – "low-risk profile" (n = `r cl_size[2]`)**: younger patients with a high maximum heart rate, an upsloping ST slope, no exercise-induced angina and a normal thallium test; `r r1(pct_none_c2)`% of them have no heart disease. `r if (!lvl1_assoc) "Level 1 is not over-represented in either cluster, so mild disease is not distinguished by the partition." else ""` The profiles match the first dimension of the PCA, MCA and MDS: the clusters essentially split the patients along this heart disease axis. Given the low silhouette width, the profiles should be read as tendencies rather than sharply separated groups. Note also that the number of vessels is itself the result of a diagnostic procedure, which partly explains the strong association with the diagnosis.
+
+
+# Normality and Hypothesis Tests {#tests}
+
+We test whether patients with and without heart disease (Levels 1–4 combined, since some levels are small) differ in the five continuous variables with Hotelling's two-sample $T^2$ test. Its assumptions, multivariate normality in each group and equal covariance matrices, are checked first. Normality is assessed with Q-Q plots and the Shapiro-Wilk and Kolmogorov-Smirnov tests; non-normal variables are transformed with the Box-Cox transformation $y^{(\lambda)} = (y^\lambda - 1)/\lambda$ (1 is added to ST depression because of its zeros). These transformations are also used in Sections \ref{manova} and \ref{da}.
+
+```{r normality}
+norm_p <- function(x) c(shapiro = shapiro.test(x)$p.value,
+                        ks = ks.test(x, "pnorm", mean(x), sd(x))$p.value)
+
+bc_vars <- c("rest_bp", "cholesterol", "max_hr", "st_depression")
+bc <- lapply(bc_vars, function(v) {
+  y <- heart[[v]]
+  if (any(y <= 0)) y <- y + 1
+  b <- boxcox(lm(y ~ 1, y = TRUE, qr = TRUE), lambda = seq(-3, 3, 0.05), plotit = FALSE)
+  lambda <- b$x[which.max(b$y)]
+  list(lambda = lambda, y = (y^lambda - 1) / lambda)
+})
+names(bc) <- bc_vars
+
+norm_tab <- t(sapply(num_vars, function(v) {
+  before <- norm_p(heart[[v]])
+  after  <- if (v %in% bc_vars) norm_p(bc[[v]]$y) else c(NA, NA)
+  c(before, lambda = if (v %in% bc_vars) bc[[v]]$lambda else NA, after)
+}))
+colnames(norm_tab) <- c("Shapiro p", "KS p", "Box-Cox $\\lambda$", "Shapiro p (after)", "KS p (after)")
+
+normal_vars <- num_vars[norm_tab[, "KS p"] > 0.05]
+bc_normal   <- bc_vars[norm_tab[bc_vars, "Shapiro p (after)"] > 0.05]
+bc_failed   <- setdiff(bc_vars, bc_normal)
+```
+
+```{r normality-table, results="asis"}
+nt <- formatC(norm_tab, format = "g", digits = 3); nt[is.na(norm_tab)] <- "--"
+rownames(nt) <- var_labels[num_vars]
+kbl(nt, escape = FALSE, caption = "Normality tests before and after the Box-Cox transformation.")
+```
+
+```{r qq-plots, fig.width=11, fig.height=4.2, out.width="100%", fig.cap="Normal Q-Q plots before (top) and after (bottom) the Box-Cox transformation."}
+par(mfrow = c(2, 5), mar = c(3, 3, 2, 1), mgp = c(1.8, 0.6, 0))
+for (v in num_vars) { qqnorm(heart[[v]], main = v, pch = 19, cex = 0.4); qqline(heart[[v]], col = "red") }
+for (v in num_vars) {
+  y <- if (v %in% bc_vars) bc[[v]]$y else heart[[v]]
+  qqnorm(y, main = if (v %in% bc_vars) paste(v, "(BC)") else paste(v, "(original)"), pch = 19, cex = 0.4)
+  qqline(y, col = "red")
+}
+```
+
+With `r n` patients, the Shapiro-Wilk test rejects normality for all variables (Table 8), while the KS test does not reject it for `r lab(normal_vars)`. Resting blood pressure is right-skewed with values concentrated on round numbers, and ST depression is far from normal because of its many zeros (Figure 6). The Box-Cox transformation normalises `r lab(bc_normal)` ($\lambda$ below 1 reduces right skewness, above 1 left skewness), but not `r lab(bc_failed)`: no power transformation can spread out a large mass of zeros.
+
+```{r hotelling}
+G <- heart$hd_binary
+boxm <- boxM(heart[, normal_vars], G)
+test_type <- if (boxm$p.value > 0.05) "f" else "chi"
+
+T2_normal <- HotellingsT2Test(heart[G == "No disease", normal_vars], heart[G == "Disease", normal_vars], test = test_type)
+T2_all    <- HotellingsT2Test(heart[G == "No disease", num_vars],    heart[G == "Disease", num_vars],    test = test_type)
+bc_data   <- data.frame(age = heart$age, sapply(bc_normal, function(v) bc[[v]]$y))
+boxm_bc   <- boxM(bc_data, G)
+T2_bc     <- HotellingsT2Test(bc_data[G == "No disease", ], bc_data[G == "Disease", ],
+                              test = if (boxm_bc$p.value > 0.05) "f" else "chi")
+
+# Univariate follow-up: Welch t-test and Mann-Whitney test, Bonferroni-corrected
+means <- sapply(split(heart[, num_vars], G), colMeans)
+sds   <- sapply(split(heart[, num_vars], G), function(g) sapply(g, sd))
+p_welch <- p.adjust(sapply(num_vars, function(v) t.test(heart[[v]] ~ G)$p.value), "bonferroni")
+p_mw    <- p.adjust(sapply(num_vars, function(v) wilcox.test(heart[[v]] ~ G, exact = FALSE)$p.value), "bonferroni")
+
+# Same test for the k-means clusters (Section 6)
+T2_cl <- HotellingsT2Test(heart[heart$cluster == 1, normal_vars], heart[heart$cluster == 2, normal_vars], test = test_type)
+```
+
+```{r hotelling-table, results="asis"}
+uni_tab <- data.frame(`No disease` = means[, 1], Disease = means[, 2],
+                      Difference = means[, 2] - means[, 1],
+                      `p (Welch)` = fmt_pt(p_welch), `p (Mann-Whitney)` = fmt_pt(p_mw),
+                      check.names = FALSE, row.names = var_labels[num_vars])
+uni_tab[, 1:3] <- round(uni_tab[, 1:3], 2)
+kbl(uni_tab, caption = "Group means and Bonferroni-corrected univariate tests.")
+```
+
+Box's M test `r if (boxm$p.value < 0.05) "rejects" else "does not reject"` equal covariance matrices for `r lab(normal_vars)` ($\chi^2 = `r r1(boxm$statistic)`$, $p `r fmt_p(boxm$p.value)`$). In particular, ST depression and maximum heart rate vary more in patients with heart disease (SD `r round(sds["st_depression", 2], 2)` vs. `r round(sds["st_depression", 1], 2)` mm and `r r1(sds["max_hr", 2])` vs. `r r1(sds["max_hr", 1])` bpm). As Box's M test is itself sensitive to non-normality and large samples, we use the `r if (test_type == "chi") "chi-square version of Hotelling's test, which does not assume equal covariance matrices" else "F version of Hotelling's test"`. Hotelling's test clearly rejects equal mean vectors ($T^2 = `r r1(T2_normal$statistic)`$, $p `r fmt_p(T2_normal$p.value)`$), and the conclusion is the same with all five variables ($T^2 = `r r1(T2_all$statistic)`$, $p `r fmt_p(T2_all$p.value)`$) and with the Box-Cox transformed variables ($T^2 = `r r1(T2_bc$statistic)`$, $p `r fmt_p(T2_bc$p.value)`$), so it is robust to the violated assumptions.
+
+The univariate tests (Table 9) show that the difference is driven by age (+`r r1(means["age", 2] - means["age", 1])` years), maximum heart rate (`r r1(means["max_hr", 2] - means["max_hr", 1])` bpm) and ST depression (+`r round(means["st_depression", 2] - means["st_depression", 1], 2)` mm), while resting blood pressure and cholesterol differ only slightly. The Mann-Whitney test, which does not assume normality, gives the same conclusions, so the result for ST depression does not depend on its non-normal distribution. These are the variables that define the first principal component (Section \ref{pca}). We applied the same test to the two k-means clusters which gave a much larger statistic ($T^2 = `r r1(T2_cl$statistic)`$), but this is expected, because k-means builds the clusters to be as different as possible in these variables, so it is not independent evidence for the clusters.
+
+
+# Multivariate Analysis of Variance {#manova}
+
+Hotelling's test compares only two groups. With a one-way MANOVA we test whether the clinical measurements also differ between the five diagnosis groups. Following Section \ref{tests}, the MANOVA uses age and the Box-Cox transformed resting blood pressure, cholesterol and maximum heart rate (the transformation is increasing, so the direction of differences is preserved). ST depression, which could not be normalised, is analysed with the non-parametric Kruskal-Wallis test and pairwise Wilcoxon tests. Significant ANOVAs are followed by Tukey's HSD test.
+
+```{r manova}
+heart$rest_bp_bc     <- bc$rest_bp$y
+heart$cholesterol_bc <- bc$cholesterol$y
+heart$max_hr_bc      <- bc$max_hr$y
+manova_vars <- c("age", "rest_bp_bc", "cholesterol_bc", "max_hr_bc")
+
+boxm_man <- boxM(heart[, manova_vars], heart$heart_disease)
+fit_man  <- manova(cbind(age, rest_bp_bc, cholesterol_bc, max_hr_bc) ~ heart_disease, data = heart)
+pillai <- summary(fit_man)$stats
+wilks  <- summary(fit_man, test = "Wilks")$stats
+aov_p  <- sapply(summary.aov(fit_man), function(x) x[1, "Pr(>F)"])
+
+short <- function(x) gsub("Level ", "L", x)
+sig_pairs <- function(y) {
+  tk <- TukeyHSD(aov(y ~ heart$heart_disease))[[1]]
+  pr <- rownames(tk)[tk[, "p adj"] < 0.05]
+  if (length(pr) == 0) "none" else paste(short(pr), collapse = ", ")
+}
+tukey <- sapply(manova_vars, function(v) sig_pairs(heart[[v]]))
+
+kw <- kruskal.test(st_depression ~ heart_disease, data = heart)
+pw <- pairwise.wilcox.test(heart$st_depression, heart$heart_disease,
+                           p.adjust.method = "bonferroni", exact = FALSE)$p.value
+pw_sig <- which(pw < 0.05, arr.ind = TRUE)
+pw_pairs <- if (nrow(pw_sig) == 0) "none" else
+  paste(short(paste0(rownames(pw)[pw_sig[, 1]], "-", colnames(pw)[pw_sig[, 2]])), collapse = ", ")
+
+all_pairs <- unlist(strsplit(c(tukey, pw_pairs), ", "))
+all_pairs <- all_pairs[all_pairs != "none"]
+n_vs_none <- sum(grepl("None", all_pairs))   # pairs are written as "L1-None" etc.
+n_between <- length(all_pairs) - n_vs_none
+```
+
+```{r manova-table, results="asis"}
+grp_means <- t(sapply(num_vars, function(v) tapply(heart[[v]], heart$heart_disease, mean)))
+colnames(grp_means) <- c("None", "L1", "L2", "L3", "L4")
+man_tab <- data.frame(round(grp_means, 1),
+                      p = fmt_pt(c(aov_p, kw$p.value)),
+                      `Significant pairs` = c(tukey, pw_pairs),
+                      check.names = FALSE, row.names = var_labels[num_vars])
+kbl(man_tab, align = c(rep("r", 6), ">{\\raggedright\\arraybackslash}p{4.2cm}"), caption = "Means per diagnosis group (original scale, L1-L4 = Levels 1-4), p-values of the univariate ANOVAs (Kruskal-Wallis for ST depression) and significant pairwise differences (Tukey HSD; Bonferroni-corrected Wilcoxon tests for ST depression).")
+```
+
+Box's M test `r if (boxm_man$p.value < 0.05) "rejects" else "does not reject"` equal covariance matrices ($p `r fmt_p(boxm_man$p.value)`$), and the group sizes are very unequal (Level 4 has `r hd_tab["Level 4"]` patients). We therefore use Pillai's trace, the most robust MANOVA statistic in this situation. The MANOVA `r if (pillai[1, "Pr(>F)"] < 0.05) "rejects" else "does not reject"` equal mean vectors (Pillai's trace = `r round(pillai[1, "Pillai"], 3)`, $F = `r round(pillai[1, "approx F"], 2)`$, $p `r fmt_p(pillai[1, "Pr(>F)"])`$), and Wilks' lambda gives the same result ($\Lambda = `r round(wilks[1, "Wilks"], 3)`$, $p `r fmt_p(wilks[1, "Pr(>F)"])`$). The univariate tests (Table 10) show differences for `r lab(c(num_vars[1:4][aov_p < 0.05], if (kw$p.value < 0.05) "st_depression"))`. Of the `r length(all_pairs)` significant pairwise differences, `r n_vs_none` compare a disease level with patients without heart disease and `r n_between` compare two severity levels. The clinical measurements therefore separate healthy from diseased patients, but hardly distinguish the severity levels, which agrees with the overlap of the levels in the PCA, MCA and MDS maps. 
+
+
+# Discriminant Analysis {#da}
+
+Finally, we build classifiers that predict whether a patient has heart disease. The candidate predictors are age, resting blood pressure, cholesterol and maximum heart rate; ST depression is excluded because it cannot be normalised (Section \ref{tests}) and the number of vessels because it is discrete. The Box-Cox transformations of Section \ref{tests} are applied, and only predictors whose normality is not rejected within both groups are kept. We compare linear (LDA) and quadratic (QDA) discriminant analysis, LDA after backward stepwise selection (classification rate criterion) and Gaussian Naive Bayes, using leave-one-out cross-validation (LOOCV).
+
+```{r da}
+da <- data.frame(group = heart$hd_binary, age = heart$age, rest_bp = heart$rest_bp_bc,
+                 cholesterol = heart$cholesterol_bc, max_hr = heart$max_hr_bc)
+cand <- c("age", "rest_bp", "cholesterol", "max_hr")
+
+# Within-group normality after transformation
+p_within <- sapply(cand, function(v) sapply(levels(da$group), function(g)
+  shapiro.test(da[da$group == g, v])$p.value))
+vars_final <- cand[apply(p_within > 0.05, 2, all)]
+da_final <- da[, c("group", vars_final)]
+
+# Mardia's multivariate normality test (skewness and kurtosis) within each group
+mardia_p <- function(x) {
+  x <- as.matrix(x); nn <- nrow(x); p <- ncol(x)
+  xc <- scale(x, scale = FALSE); D <- xc %*% solve(crossprod(xc) / nn) %*% t(xc)
+  skew <- nn * sum(D^3) / nn^2 / 6
+  kurt <- (mean(diag(D)^2) - p * (p + 2)) / sqrt(8 * p * (p + 2) / nn)
+  c(skew = pchisq(skew, p * (p + 1) * (p + 2) / 6, lower.tail = FALSE), kurt = 2 * pnorm(-abs(kurt)))
+}
+mardia <- sapply(levels(da$group), function(g) mardia_p(da_final[da_final$group == g, vars_final]))
+boxm_da <- boxM(da_final[, vars_final], da_final$group)
+
+confusion <- function(pred) table(da_final$group, factor(pred, levels = levels(da_final$group)))
+perf <- function(tab) c(CCR = sum(diag(tab)) / sum(tab),
+                        Sensitivity = prop.table(tab, 1)[2, 2],
+                        Specificity = prop.table(tab, 1)[1, 1])
+f_full <- reformulate(vars_final, "group")
+
+lda_fit <- lda(f_full, data = da_final)
+res_lda <- rbind(perf(confusion(predict(lda_fit)$class)),
+                 perf(confusion(lda(f_full, data = da_final, CV = TRUE)$class)))
+res_qda <- rbind(perf(confusion(predict(qda(f_full, data = da_final))$class)),
+                 perf(confusion(qda(f_full, data = da_final, CV = TRUE)$class)))
+
+set.seed(42)
+step <- stepclass(da_final[, vars_final], da_final$group, method = "lda",
+                  direction = "backward", criterion = "CR")
+vars_step <- as.character(step$model$name)
+f_step <- reformulate(vars_step, "group")
+res_step <- rbind(perf(confusion(predict(lda(f_step, data = da_final))$class)),
+                  perf(confusion(lda(f_step, data = da_final, CV = TRUE)$class)))
+
+nb_fit <- naiveBayes(f_full, data = da_final)
+nb_cv <- sapply(seq_len(nrow(da_final)), function(i)
+  as.character(predict(naiveBayes(f_full, data = da_final[-i, ]), da_final[i, ])))
+res_nb <- rbind(perf(confusion(predict(nb_fit, da_final))), perf(confusion(nb_cv)))
+cor_within <- if (length(vars_final) == 2) sapply(levels(da$group), function(g)
+  cor(da_final[da_final$group == g, vars_final])[1, 2]) else NA
+
+baseline <- max(prop.table(table(da_final$group)))
+models <- rbind(LDA = res_lda[2, ], QDA = res_qda[2, ], `Stepwise LDA` = res_step[2, ],
+                `Naive Bayes` = res_nb[2, ])
+models <- data.frame(Predictors = c(rep(paste(vars_final, collapse = ", "), 2),
+                                    paste(vars_step, collapse = ", "), paste(vars_final, collapse = ", ")),
+                     `Training CCR` = 100 * c(res_lda[1, 1], res_qda[1, 1], res_step[1, 1], res_nb[1, 1]),
+                     100 * models, check.names = FALSE)
+best <- rownames(models)[which.max(models$CCR)]
+```
+
+```{r da-table, results="asis"}
+mt <- models; mt[, -1] <- round(mt[, -1], 2)
+names(mt)[3:5] <- c("LOOCV CCR", "Sensitivity", "Specificity")
+kbl(mt, caption = "Classification performance (\\%). CCR, sensitivity and specificity are based on LOOCV.")
+```
+
+After the transformation, normality is not rejected in either group for `r lab(vars_final)`, which are retained (`r lab(setdiff(cand, vars_final))` still deviate in one group). Mardia's tests `r if (all(mardia > 0.05)) "do not reject" else "partly reject"` multivariate normality (all $p `r if (all(mardia > 0.05)) "> 0.05" else fmt_p(min(mardia))`$), and Box's M test `r if (boxm_da$p.value > 0.05) "does not reject" else "rejects"` equal covariance matrices ($p `r fmt_p(boxm_da$p.value)`$), so the assumptions of LDA are `r if (boxm_da$p.value > 0.05 && all(mardia > 0.05)) "supported" else "only partly supported"`.
+
+LDA correctly classifies `r r1(100 * res_lda[1, 1])`% of the patients, and `r r1(100 * res_lda[2, 1])`% under LOOCV, clearly above the majority class baseline (`r r1(100 * baseline)`%). QDA, which allows different covariance matrices, does not improve the classification (`r r1(100 * res_qda[2, 1])`%). Backward selection keeps only `r lab(vars_step)`, and the reduced model reaches `r r1(100 * res_step[2, 1])`%. Naive Bayes assumes independent predictors within each group`r if (!all(is.na(cor_within))) paste0(", which is plausible here (within-group correlations ", paste(round(cor_within, 3), collapse = " and "), ")") else ""`, and achieves `r r1(100 * res_nb[2, 1])`%. All models perform similarly (Table 11), and all classify patients without heart disease better than patients with heart disease (sensitivity `r r1(min(models$Sensitivity))`–`r r1(max(models$Sensitivity))`%). We prefer the `r best` model for its performance and simplicity. `r if ("max_hr" %in% vars_step) "The separation relies mainly on maximum heart rate, which was also the variable with the largest group difference in Section \\ref{tests}. " else ""`The substantial overlap of the groups limits the diagnostic value of all models. 
+```{r da-plot, fig.width=6, fig.height=3.6, out.width="60%", fig.cap="LDA decision boundary in the space of the transformed predictors."}
+if (length(vars_final) >= 2) partimat(f_full, data = da_final, method = "lda")
+```

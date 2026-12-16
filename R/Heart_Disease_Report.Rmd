@@ -357,10 +357,10 @@ Including the outliers has almost no effect (Table 5): explained variance, inert
 
 # Cluster Analysis {#cluster}
 
-We clustered patients on the six standardised numerical variables (the five continuous variables and the number of vessels) with the Euclidean distance; the categorical variables and the diagnosis are kept for interpretation. We first compared hierarchical clustering with single, complete, average and Ward linkage, and then chose the number of clusters for k-means with the elbow method, the pseudo-F index and the average silhouette width ($k = 2, \dots, 10$).
+We clustered patients on the five standardised continuous variables with the Euclidean distance. The number of vessels, a diagnostic count, is not used to build the clusters (as in the PCA, where it is supplementary); it is kept, together with the categorical variables and the diagnosis, for interpretation. We first compared hierarchical clustering with single, complete, average and Ward linkage, and then chose the number of clusters for k-means with the elbow method, the pseudo-F index and the average silhouette width ($k = 2, \dots, 10$).
 
 ```{r cluster}
-cluster_vars <- c(num_vars, "vessels")
+cluster_vars <- num_vars
 heart_scaled <- scale(heart[, cluster_vars])
 d_eucl <- dist(heart_scaled)
 fit_ward <- hclust(d_eucl, method = "ward.D2")
@@ -378,10 +378,8 @@ indices <- t(sapply(k_range, function(k) {
     sil = mean(silhouette(km$cluster, d_eucl)[, "sil_width"]))
 }))
 
-# Final k-means model (same seed as in the cluster analysis)
 set.seed(42)
 k2 <- kmeans(heart_scaled, centers = 2, nstart = 25)
-# Label the clusters so that Cluster 1 is the older (high-risk) cluster
 cl <- k2$cluster
 if (mean(heart$age[cl == 1]) < mean(heart$age[cl == 2])) cl <- 3 - cl
 heart$cluster <- factor(cl)
@@ -389,6 +387,13 @@ cl_size <- table(heart$cluster)
 sil2 <- mean(silhouette(k2$cluster, d_eucl)[, "sil_width"])
 bss  <- k2$betweenss / k2$totss
 hd_by_cluster <- 100 * prop.table(table(heart$cluster, heart$hd_binary), 1)[, "Disease"]
+
+ward2 <- cutree(fit_ward, k = 2)
+ward_agree <- max(mean(ward2 == cl), mean(ward2 == 3 - cl))
+
+cl_hd <- table(heart$cluster, heart$heart_disease)
+pct_in_c1 <- 100 * cl_hd[1, ] / colSums(cl_hd)
+chi_hd <- chisq.test(cl_hd)
 ```
 
 ```{r cluster-plots, fig.width=12, fig.height=3, out.width="100%", fig.cap="Ward dendrogram and the three criteria for the number of clusters in k-means."}
@@ -399,9 +404,16 @@ plot(k_range, indices[, "pseudoF"], type = "b", pch = 19, xlab = "k", ylab = "Ps
 plot(k_range, indices[, "sil"], type = "b", pch = 19, xlab = "k", ylab = "Average silhouette", main = "Silhouette")
 ```
 
-Single linkage shows a strong chaining effect, while Ward's method gives the clearest and most balanced structure (Figure 5). The largest standardised value is patient `r heart$patient_id[z_top]` (`r round(max_abs_z[z_top], 2)` SD, `r var_labels[cluster_vars[which.max(abs(heart_scaled[z_top, ]))]]`), and after the removal of the outliers no isolated individuals appear in the dendrogram. The elbow plot has no clear elbow, while the pseudo-F index and the silhouette width are maximal at $k = `r k_range[which.max(indices[, "pseudoF"])]`$ and $k = `r k_range[which.max(indices[, "sil"])]`$. The final k-means solution with two clusters has `r cl_size[1]` and `r cl_size[2]` patients; the clusters explain `r r1(100 * bss)`% of the total variance and the average silhouette width is `r round(sil2, 2)`, which indicates weakly separated clusters.
+Single linkage shows a strong chaining effect, while Ward's method gives the clearest and most balanced structure (Figure 5). The largest standardised value is patient `r heart$patient_id[z_top]` (`r round(max_abs_z[z_top], 2)` SD, `r var_labels[cluster_vars[which.max(abs(heart_scaled[z_top, ]))]]`), and after the removal of the outliers no isolated individuals appear in the dendrogram. The elbow plot has no clear elbow, while the pseudo-F index and the silhouette width are maximal at $k = `r k_range[which.max(indices[, "pseudoF"])]`$ and $k = `r k_range[which.max(indices[, "sil"])]`$.  
+Ward's method was used to explore the structure and, together with the three criteria, to choose the number of clusters; the final partition was obtained with k-means, which refines the clusters by reassigning patients to the nearest centroid. The final k-means solution with two clusters has `r cl_size[1]` and `r cl_size[2]` patients; the clusters explain `r r1(100 * bss)`% of the total variance and the average silhouette width is `r round(sil2, 2)`. This is below 0.25, which Kaufman and Rousseeuw describe as no substantial cluster structure: the two clusters split a continuum of patients rather than form natural groups.
 
-Although we did not use the diagnosis, it differs strongly between the clusters: `r r1(hd_by_cluster[1])`% of the patients in Cluster 1 have heart disease, compared with `r r1(hd_by_cluster[2])`% in Cluster 2.
+Although neither the diagnosis nor the number of vessels was used, the diagnosis differs strongly between the clusters ($\chi^2$ test, $p `r fmt_p(chi_hd$p.value)`$, Table 6): `r r1(hd_by_cluster[1])`% of the patients in Cluster 1 have heart disease, compared with `r r1(hd_by_cluster[2])`% in Cluster 2. Cluster 1 contains `r round(pct_in_c1["Level 2"])`%, `r round(pct_in_c1["Level 3"])`% and `r round(pct_in_c1["Level 4"])`% of the patients with Levels 2, 3 and 4, while patients with Level 1 are split almost evenly (`r cl_hd[1, "Level 1"]` vs. `r cl_hd[2, "Level 1"]`).
+
+```{r cluster-hd-table, results="asis"}
+cl_hd_tab <- matrix(cl_hd, nrow = 2, dimnames = list(paste("Cluster", rownames(cl_hd)), colnames(cl_hd)))
+cl_hd_tab <- rbind(cl_hd_tab, `% in Cluster 1` = round(pct_in_c1))
+kbl(cl_hd_tab, caption = "Number of patients per cluster and diagnosis, and share of each diagnosis group in Cluster 1.")
+```
 
 
 # Profiling {#profiling}
@@ -409,17 +421,23 @@ Although we did not use the diagnosis, it differs strongly between the clusters:
 We profiled the clusters with `catdes()`: we compared numerical variables between clusters with ANOVA ($\eta^2$) and v-tests of the cluster mean against the overall mean, categorical variables with chi-square tests and v-tests of the category frequencies ($|v| > 2$ corresponds to $p < 0.05$).
 
 ```{r profiling}
-prof_data <- heart[, c("cluster", cluster_vars, categorical_vars, "heart_disease")]
+prof_vars <- c(cluster_vars, "vessels")
+prof_data <- heart[, c("cluster", prof_vars, categorical_vars, "heart_disease")]
+
 res_prof <- catdes(prof_data, num.var = 1, proba = 0.05)
 
 q1 <- res_prof$quanti[["1"]]; q2 <- res_prof$quanti[["2"]]
 prof_num <- data.frame(
-  `Cluster 1` = q1[cluster_vars, "Mean in category"],
-  `Cluster 2` = q2[cluster_vars, "Mean in category"],
-  Overall     = q1[cluster_vars, "Overall mean"],
-  `v-test (Cluster 1)` = q1[cluster_vars, "v.test"],
-  `$\\eta^2$` = res_prof$quanti.var[cluster_vars, "Eta2"],
-  check.names = FALSE, row.names = var_labels[cluster_vars])
+  `Cluster 1` = q1[prof_vars, "Mean in category"],
+  `Cluster 2` = q2[prof_vars, "Mean in category"],
+  Overall     = q1[prof_vars, "Overall mean"],
+  `v-test (Cluster 1)` = q1[prof_vars, "v.test"],
+  `$\\eta^2$` = res_prof$quanti.var[prof_vars, "Eta2"],
+  check.names = FALSE,
+  row.names = c(var_labels[cluster_vars], "number of vessels (not used for clustering)"))
+eta <- res_prof$quanti.var[, "Eta2"]
+bp_diff <- q1["rest_bp", "Mean in category"] - q2["rest_bp", "Mean in category"]
+hd_most_assoc <- rownames(res_prof$test.chi2)[1] == "heart_disease"   # test.chi2 is sorted by p-value
 
 top_cat <- function(k, m = 6) {
   x <- res_prof$category[[as.character(k)]]
@@ -446,9 +464,11 @@ kbl(within(prof_cat, {`% in cluster` <- round(`% in cluster`, 1); `% overall` <-
     row.names = FALSE, caption = "Profiling of the clusters: most over-represented categories.")
 ```
 
-All six numerical variables differ between the clusters (Table 6). The partition explains most of the variance of age and maximum heart rate, followed by the number of vessels and ST depression, while resting blood pressure and cholesterol contribute little. All categorical variables except `r if (length(not_assoc) > 0) lab(not_assoc) else "none"` are significantly associated with the clusters, and the diagnosis is the most strongly associated one (Table 7).
+All five continuous variables differ between the clusters (Table 7). The clusters differ most in age and maximum heart rate ($\eta^2$ = `r round(eta["age"], 2)` for age and `r round(eta["max_hr"], 2)` for maximum heart rate), followed by ST depression (`r round(eta["st_depression"], 2)`) and resting blood pressure (`r round(eta["rest_bp"], 2)`), while cholesterol differs little (`r round(eta["cholesterol"], 2)`). Since these variables were used to build the clusters, these differences are descriptive rather than evidence for the clusters. The number of vessels, which was not used, is also higher in Cluster 1 (`r round(q1["vessels", "Mean in category"], 2)` vs. `r round(q2["vessels", "Mean in category"], 2)`, $v = `r round(q1["vessels", "v.test"], 1)`$), which supports the high-risk reading of this cluster. All categorical variables except `r if (length(not_assoc) > 0) lab(not_assoc) else "none"` are significantly associated with the clusters (Table 8)`r if (hd_most_assoc) ", and the diagnosis is the most strongly associated one" else ""`.
 
-**Cluster 1 – "high-risk profile" (n = `r cl_size[1]`)**: older patients with a lower maximum heart rate, more affected vessels, more ST depression and slightly higher blood pressure and cholesterol, who more often have a flat ST slope, exercise-induced angina, asymptomatic chest pain and a reversible thallium defect. Most patients with moderate to severe heart disease (Levels 2–4) belong to this cluster. **Cluster 2 – "low-risk profile" (n = `r cl_size[2]`)**: younger patients with a high maximum heart rate, an upsloping ST slope, no exercise-induced angina and a normal thallium test; `r r1(pct_none_c2)`% of them have no heart disease. `r if (!lvl1_assoc) "Level 1 is not over-represented in either cluster, so mild disease is not distinguished by the partition." else ""` The profiles match the first dimension of the PCA, MCA and MDS: the clusters essentially split the patients along this heart disease axis. Given the low silhouette width, the profiles should be read as tendencies rather than sharply separated groups. Note also that the number of vessels is itself the result of a diagnostic procedure, which partly explains the strong association with the diagnosis.
+**Cluster 1 – "high-risk profile" (n = `r cl_size[1]`)**: older patients with a lower maximum heart rate, more ST depression, higher blood pressure (+`r r1(bp_diff)` mmHg) and slightly higher cholesterol, who more often have a flat ST slope, exercise-induced angina, asymptomatic chest pain, a reversible thallium defect and LV hypertrophy, and more affected vessels. Most patients with moderate to severe heart disease (Levels 2–4) belong to this cluster (Table 6). **Cluster 2 – "low-risk profile" (n = `r cl_size[2]`)**: younger patients with a high maximum heart rate, an upsloping ST slope, no exercise-induced angina and a normal thallium test; `r r1(pct_none_c2)`% of them have no heart disease. `r if (!lvl1_assoc) "Level 1 is not over-represented in either cluster, so mild disease is not distinguished by the partition." else ""` 
+
+The profiles match the first dimension of the PCA, MCA and MDS: the clusters essentially split the patients along this heart disease axis. Given the low silhouette width, the profiles should be read as tendencies rather than sharply separated groups.
 
 
 # Normality and Hypothesis Tests {#tests}
@@ -587,7 +607,7 @@ Box's M test `r if (boxm_man$p.value < 0.05) "rejects" else "does not reject"` e
 
 # Discriminant Analysis {#da}
 
-Finally, we build classifiers that predict whether a patient has heart disease. The candidate predictors are age, resting blood pressure, cholesterol and maximum heart rate; ST depression is excluded because it cannot be normalised (Section \ref{tests}) and the number of vessels because it is discrete. The Box-Cox transformations of Section \ref{tests} are applied, and only predictors whose normality is not rejected within both groups are kept. We compare linear (LDA) and quadratic (QDA) discriminant analysis, LDA after backward stepwise selection (classification rate criterion) and Gaussian Naive Bayes, using leave-one-out cross-validation (LOOCV).
+Finally, we build classifiers that predict whether a patient has heart disease. The candidate predictors are age, resting blood pressure, cholesterol and maximum heart rate; ST depression is excluded because it cannot be normalised (Section \ref{tests}) and the number of vessels because it is the result of a diagnostic procedure (fluoroscopy) and therefore close to the outcome, as in the PCA and the cluster analysis. The Box-Cox transformations of Section \ref{tests} are applied, and only predictors whose normality is not rejected within both groups are kept. We compare linear (LDA) and quadratic (QDA) discriminant analysis, LDA after backward stepwise selection (classification rate criterion) and Gaussian Naive Bayes, using leave-one-out cross-validation (LOOCV).
 
 ```{r da}
 da <- data.frame(group = heart$hd_binary, age = heart$age, rest_bp = heart$rest_bp_bc,
